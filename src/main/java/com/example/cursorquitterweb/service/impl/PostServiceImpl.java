@@ -230,13 +230,13 @@ public class PostServiceImpl implements PostService {
         String validSortBy = validateSortField(sortBy);
         String validSortDir = sortDir.equalsIgnoreCase("asc") ? "ASC" : "DESC";
         
-        // 先确定当前页，仅汇总本页评论；保持一次 D1 请求及窗口总数语义。
+        // 先取本页再聚合评论；独立子查询仅统计可见帖子，避免为全部帖子关联点赞。
         String sql = String.format(
-            "WITH paged_posts AS (SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, p.original_language, p.content_zh, p.content_en, p.content_ja, p.content_ko, p.content_de, p.content_fr, p.content_pt, p.content_es, p.translation_status, p.translated_at, p.emojiCountry, COALESCE(pl.like_count, 0) as upvotes, COUNT(*) OVER() as total_count" +
+            "WITH paged_posts AS (SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, p.original_language, p.content_zh, p.content_en, p.content_ja, p.content_ko, p.content_de, p.content_fr, p.content_pt, p.content_es, p.translation_status, p.translated_at, p.emojiCountry, COALESCE(pl.like_count, 0) as upvotes" +
             " FROM posts p" +
             " LEFT JOIN post_likes pl ON p.post_id = pl.post_id" +
             " WHERE p.is_deleted = ?" +
-            " ORDER BY p.%s %s LIMIT ? OFFSET ?) SELECT p.*, COALESCE(comment_counts.comment_count, 0) as comment_count" +
+            " ORDER BY p.%s %s LIMIT ? OFFSET ?) SELECT p.*, (SELECT COUNT(*) FROM posts WHERE is_deleted = ?) as total_count, COALESCE(comment_counts.comment_count, 0) as comment_count" +
             " FROM paged_posts p" +
             " LEFT JOIN (SELECT post_id, COUNT(*) as comment_count" +
             " FROM comments" +
@@ -247,7 +247,7 @@ public class PostServiceImpl implements PostService {
         );
         
         int offset = page * size;
-        List<Map<String, Object>> rows = d1Util.queryList(sql, false, size, offset, false);
+        List<Map<String, Object>> rows = d1Util.queryList(sql, false, size, offset, false, false);
         
         long totalElements = 0;
         List<PostWithUpvotesDto> content = new ArrayList<>();
