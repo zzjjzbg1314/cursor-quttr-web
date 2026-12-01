@@ -232,7 +232,7 @@ public class PostServiceImpl implements PostService {
         
         // 先取本页再聚合评论；独立子查询仅统计可见帖子，避免为全部帖子关联点赞。
         String sql = String.format(
-            "WITH paged_posts AS (SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, p.original_language, p.content_zh, p.content_en, p.content_ja, p.content_ko, p.content_de, p.content_fr, p.content_pt, p.content_es, p.content_it, p.translation_status, p.translated_at, p.emojiCountry, COALESCE(pl.like_count, 0) as upvotes" +
+            "WITH paged_posts AS (SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, p.original_language, p.content_zh, p.content_en, p.content_ja, p.content_ko, p.content_de, p.content_fr, p.content_pt, p.content_es, p.content_it, p.content_pl, p.content_id, p.content_nl, p.content_sv, p.translation_status, p.translated_at, p.emojiCountry, COALESCE(pl.like_count, 0) as upvotes" +
             " FROM posts p" +
             " LEFT JOIN post_likes pl ON p.post_id = pl.post_id" +
             " WHERE p.is_deleted = ?" +
@@ -425,6 +425,10 @@ public class PostServiceImpl implements PostService {
         data.put("content_pt", post.getContentPt());
         data.put("content_es", post.getContentEs());
         data.put("content_it", post.getContentIt());
+        data.put("content_pl", post.getContentPl());
+        data.put("content_id", post.getContentId());
+        data.put("content_nl", post.getContentNl());
+        data.put("content_sv", post.getContentSv());
         EntityMapper.putIfNotNull(data, "translation_status", post.getTranslationStatus());
         if (post.getTranslatedAt() != null) {
             EntityMapper.putIfNotNull(data, "translated_at", post.getTranslatedAt());
@@ -504,6 +508,10 @@ public class PostServiceImpl implements PostService {
         post.setContentPt(EntityMapper.getString(row, "content_pt"));
         post.setContentEs(EntityMapper.getString(row, "content_es"));
         post.setContentIt(EntityMapper.getString(row, "content_it"));
+        post.setContentPl(EntityMapper.getString(row, "content_pl"));
+        post.setContentId(EntityMapper.getString(row, "content_id"));
+        post.setContentNl(EntityMapper.getString(row, "content_nl"));
+        post.setContentSv(EntityMapper.getString(row, "content_sv"));
         post.setTranslationStatus(EntityMapper.getString(row, "translation_status"));
         post.setTranslatedAt(EntityMapper.getOffsetDateTime(row, "translated_at"));
         post.setEmojiCountry(EntityMapper.getString(row, "emojiCountry"));
@@ -545,6 +553,18 @@ public class PostServiceImpl implements PostService {
             case "it":
                 post.setContentIt(post.getContent());
                 break;
+            case "pl":
+                post.setContentPl(post.getContent());
+                break;
+            case "id":
+                post.setContentId(post.getContent());
+                break;
+            case "nl":
+                post.setContentNl(post.getContent());
+                break;
+            case "sv":
+                post.setContentSv(post.getContent());
+                break;
             default:
                 break;
         }
@@ -560,6 +580,10 @@ public class PostServiceImpl implements PostService {
         post.setContentPt(null);
         post.setContentEs(null);
         post.setContentIt(null);
+        post.setContentPl(null);
+        post.setContentId(null);
+        post.setContentNl(null);
+        post.setContentSv(null);
     }
 
     private String resolveEmojiCountry(String requestEmojiCountry, UUID userId, String originalLanguage) {
@@ -601,6 +625,14 @@ public class PostServiceImpl implements PostService {
                 return "\uD83C\uDDEA\uD83C\uDDF8";
             case "it":
                 return "\uD83C\uDDEE\uD83C\uDDF9";
+            case "pl":
+                return "\uD83C\uDDF5\uD83C\uDDF1";
+            case "id":
+                return "\uD83C\uDDEE\uD83C\uDDE9";
+            case "nl":
+                return "\uD83C\uDDF3\uD83C\uDDF1";
+            case "sv":
+                return "\uD83C\uDDF8\uD83C\uDDEA";
             default:
                 return null;
         }

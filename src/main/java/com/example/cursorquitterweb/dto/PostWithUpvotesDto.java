@@ -28,6 +28,10 @@ public class PostWithUpvotesDto {
     private String contentPt;
     private String contentEs;
     private String contentIt;
+    private String contentPl;
+    private String contentId;
+    private String contentNl;
+    private String contentSv;
     private String translationStatus;
     private OffsetDateTime translatedAt;
     private String emojiCountry;
@@ -200,6 +204,38 @@ public class PostWithUpvotesDto {
         this.contentIt = contentIt;
     }
 
+    public String getContentPl() {
+        return contentPl;
+    }
+
+    public void setContentPl(String contentPl) {
+        this.contentPl = contentPl;
+    }
+
+    public String getContentId() {
+        return contentId;
+    }
+
+    public void setContentId(String contentId) {
+        this.contentId = contentId;
+    }
+
+    public String getContentNl() {
+        return contentNl;
+    }
+
+    public void setContentNl(String contentNl) {
+        this.contentNl = contentNl;
+    }
+
+    public String getContentSv() {
+        return contentSv;
+    }
+
+    public void setContentSv(String contentSv) {
+        this.contentSv = contentSv;
+    }
+
     public String getTranslationStatus() {
         return translationStatus;
     }
@@ -278,6 +314,10 @@ public class PostWithUpvotesDto {
         this.contentPt = post.getContentPt();
         this.contentEs = post.getContentEs();
         this.contentIt = post.getContentIt();
+        this.contentPl = post.getContentPl();
+        this.contentId = post.getContentId();
+        this.contentNl = post.getContentNl();
+        this.contentSv = post.getContentSv();
         this.translationStatus = post.getTranslationStatus();
         this.translatedAt = post.getTranslatedAt();
         this.emojiCountry = post.getEmojiCountry();

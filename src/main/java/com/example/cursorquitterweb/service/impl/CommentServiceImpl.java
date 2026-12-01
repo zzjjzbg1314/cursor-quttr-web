@@ -695,6 +695,10 @@ public class CommentServiceImpl implements CommentService {
         data.put("content_pt", comment.getContentPt());
         data.put("content_es", comment.getContentEs());
         data.put("content_it", comment.getContentIt());
+        data.put("content_pl", comment.getContentPl());
+        data.put("content_id", comment.getContentId());
+        data.put("content_nl", comment.getContentNl());
+        data.put("content_sv", comment.getContentSv());
         EntityMapper.putIfNotNull(data, "translation_status", comment.getTranslationStatus());
         if (comment.getTranslatedAt() != null) {
             EntityMapper.putIfNotNull(data, "translated_at", comment.getTranslatedAt());
@@ -725,6 +729,10 @@ public class CommentServiceImpl implements CommentService {
         comment.setContentPt(EntityMapper.getString(row, "content_pt"));
         comment.setContentEs(EntityMapper.getString(row, "content_es"));
         comment.setContentIt(EntityMapper.getString(row, "content_it"));
+        comment.setContentPl(EntityMapper.getString(row, "content_pl"));
+        comment.setContentId(EntityMapper.getString(row, "content_id"));
+        comment.setContentNl(EntityMapper.getString(row, "content_nl"));
+        comment.setContentSv(EntityMapper.getString(row, "content_sv"));
         comment.setTranslationStatus(EntityMapper.getString(row, "translation_status"));
         comment.setTranslatedAt(EntityMapper.getOffsetDateTime(row, "translated_at"));
         comment.setEmojiCountry(EntityMapper.getString(row, "emojiCountry"));
@@ -770,6 +778,18 @@ public class CommentServiceImpl implements CommentService {
             case "it":
                 comment.setContentIt(comment.getContent());
                 break;
+            case "pl":
+                comment.setContentPl(comment.getContent());
+                break;
+            case "id":
+                comment.setContentId(comment.getContent());
+                break;
+            case "nl":
+                comment.setContentNl(comment.getContent());
+                break;
+            case "sv":
+                comment.setContentSv(comment.getContent());
+                break;
             default:
                 break;
         }
@@ -785,6 +805,10 @@ public class CommentServiceImpl implements CommentService {
         comment.setContentPt(null);
         comment.setContentEs(null);
         comment.setContentIt(null);
+        comment.setContentPl(null);
+        comment.setContentId(null);
+        comment.setContentNl(null);
+        comment.setContentSv(null);
     }
 
     private String resolveEmojiCountry(String requestEmojiCountry, UUID userId, String originalLanguage) {
@@ -826,6 +850,14 @@ public class CommentServiceImpl implements CommentService {
                 return "\uD83C\uDDEA\uD83C\uDDF8";
             case "it":
                 return "\uD83C\uDDEE\uD83C\uDDF9";
+            case "pl":
+                return "\uD83C\uDDF5\uD83C\uDDF1";
+            case "id":
+                return "\uD83C\uDDEE\uD83C\uDDE9";
+            case "nl":
+                return "\uD83C\uDDF3\uD83C\uDDF1";
+            case "sv":
+                return "\uD83C\uDDF8\uD83C\uDDEA";
             default:
                 return null;
         }

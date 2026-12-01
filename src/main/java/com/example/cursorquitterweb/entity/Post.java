@@ -42,6 +42,14 @@ public class Post {
 
     private String contentIt;
 
+    private String contentPl;
+
+    private String contentId;
+
+    private String contentNl;
+
+    private String contentSv;
+
     private String translationStatus = "pending";
 
     private OffsetDateTime translatedAt;
@@ -205,6 +213,38 @@ public class Post {
 
     public void setContentIt(String contentIt) {
         this.contentIt = contentIt;
+    }
+
+    public String getContentPl() {
+        return contentPl;
+    }
+
+    public void setContentPl(String contentPl) {
+        this.contentPl = contentPl;
+    }
+
+    public String getContentId() {
+        return contentId;
+    }
+
+    public void setContentId(String contentId) {
+        this.contentId = contentId;
+    }
+
+    public String getContentNl() {
+        return contentNl;
+    }
+
+    public void setContentNl(String contentNl) {
+        this.contentNl = contentNl;
+    }
+
+    public String getContentSv() {
+        return contentSv;
+    }
+
+    public void setContentSv(String contentSv) {
+        this.contentSv = contentSv;
     }
 
     public String getTranslationStatus() {

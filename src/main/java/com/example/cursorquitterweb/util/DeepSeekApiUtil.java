@@ -315,7 +315,12 @@ public class DeepSeekApiUtil {
         if (languageCode == null) {
             return "English";
         }
-        switch (languageCode.toLowerCase()) {
+        String normalized = languageCode.trim().toLowerCase(java.util.Locale.ROOT).replace('_', '-');
+        int separatorIndex = normalized.indexOf('-');
+        if (separatorIndex > 0) {
+            normalized = normalized.substring(0, separatorIndex);
+        }
+        switch (normalized) {
             case "zh":
                 return "Simplified Chinese";
             case "en":
@@ -334,6 +339,15 @@ public class DeepSeekApiUtil {
                 return "Spanish";
             case "it":
                 return "Italian";
+            case "pl":
+                return "Polish";
+            case "id":
+            case "in":
+                return "Indonesian";
+            case "nl":
+                return "Dutch";
+            case "sv":
+                return "Swedish";
             default:
                 return "English";
         }

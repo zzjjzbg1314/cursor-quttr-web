@@ -1,17 +1,31 @@
 import fs from 'node:fs';
 
-const SUPPORTED_LANGUAGES = ['zh', 'en', 'ja', 'ko', 'de', 'fr', 'pt', 'es', 'it'];
+const SUPPORTED_LANGUAGES = ['zh', 'en', 'ja', 'ko', 'de', 'fr', 'pt', 'es', 'it', 'pl', 'id', 'nl', 'sv'];
 const DEFAULT_START = '2026-04-01T00:00:00+08:00';
 
 const cliArgs = process.argv.slice(2);
 const onlyLangArg = cliArgs.find(arg => arg.startsWith('--only-lang='));
-const onlyLang = onlyLangArg ? onlyLangArg.slice('--only-lang='.length).trim().toLowerCase() : null;
+const onlyLangs = onlyLangArg
+  ? [...new Set(
+      onlyLangArg
+        .slice('--only-lang='.length)
+        .split(',')
+        .map(lang => lang.trim().toLowerCase())
+        .filter(Boolean),
+    )]
+  : [];
 const positionalArgs = cliArgs.filter(arg => !arg.startsWith('--'));
 const startDateTime = positionalArgs[0] || DEFAULT_START;
 
-if (onlyLang && !SUPPORTED_LANGUAGES.includes(onlyLang)) {
-  throw new Error(`Unsupported --only-lang value: ${onlyLang}`);
+if (onlyLangArg && onlyLangs.length === 0) {
+  throw new Error('Empty --only-lang value');
 }
+for (const lang of onlyLangs) {
+  if (!SUPPORTED_LANGUAGES.includes(lang)) {
+    throw new Error(`Unsupported --only-lang value: ${lang}`);
+  }
+}
+const isIncrementalMode = onlyLangs.length > 0;
 
 const deepSeekApiKey = process.env.DEEPSEEK_API_KEY;
 const deepSeekApiUrl = process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com/chat/completions';
@@ -35,18 +49,19 @@ let translatedCommentCount = 0;
 let failedPostCount = 0;
 let failedCommentCount = 0;
 
-console.log(`[backfill] start=${startDateTime}, onlyLang=${onlyLang || 'all'}, model=${deepSeekModel}, concurrency=${concurrency}`);
+console.log(`[backfill] start=${startDateTime}, onlyLang=${isIncrementalMode ? onlyLangs.join(',') : 'all'}, model=${deepSeekModel}, concurrency=${concurrency}`);
 
-const targetColumn = onlyLang ? `content_${onlyLang}` : null;
+const missingColumnsCondition = alias =>
+  onlyLangs.map(lang => `${alias}.content_${lang} IS NULL OR TRIM(${alias}.content_${lang}) = ''`).join(' OR ');
 
-const posts = onlyLang
+const posts = isIncrementalMode
   ? await d1Query(
       `SELECT p.*, u.emojiCountry AS user_emojiCountry
        FROM posts p
        LEFT JOIN users u ON p.user_id = u.id
        WHERE p.created_at >= ?
          AND (p.is_deleted IS NULL OR p.is_deleted = 0 OR LOWER(CAST(p.is_deleted AS TEXT)) = 'false')
-         AND (p.${targetColumn} IS NULL OR TRIM(p.${targetColumn}) = '')
+         AND (${missingColumnsCondition('p')})
        ORDER BY p.created_at DESC`,
       [startDateTime],
     )
@@ -60,7 +75,7 @@ const posts = onlyLang
       [startDateTime],
     );
 
-const comments = onlyLang
+const comments = isIncrementalMode
   ? await d1Query(
       `SELECT c.*, u.emojiCountry AS user_emojiCountry
        FROM comments c
@@ -71,7 +86,7 @@ const comments = onlyLang
              AND (is_deleted IS NULL OR is_deleted = 0 OR LOWER(CAST(is_deleted AS TEXT)) = 'false')
          )
          AND (c.is_deleted IS NULL OR c.is_deleted = 0 OR LOWER(CAST(c.is_deleted AS TEXT)) = 'false')
-         AND (c.${targetColumn} IS NULL OR TRIM(c.${targetColumn}) = '')
+         AND (${missingColumnsCondition('c')})
        ORDER BY c.created_at DESC`,
       [startDateTime],
     )
@@ -152,17 +167,31 @@ async function backfillRow(tableName, idColumn, id, row, contentType) {
   const originalLanguage = normalizeOriginalLanguage(row.original_language, content);
   const now = new Date().toISOString();
 
-  // 仅增量补译单个目标语种（不覆写既有语种与完成状态）
-  if (onlyLang) {
-    const translated = onlyLang === originalLanguage
-      ? content
-      : await translateCommunityText(content, contentType, onlyLang);
+  // 仅增量补译指定目标语种（支持逗号分隔多语种，不覆写既有语种与完成状态）
+  if (isIncrementalMode) {
+    const setClauses = [];
+    const params = [];
+    for (const targetLang of onlyLangs) {
+      const existing = row[`content_${targetLang}`];
+      if (existing != null && String(existing).trim() !== '') {
+        continue;
+      }
+      const translated = targetLang === originalLanguage
+        ? content
+        : await translateCommunityText(content, contentType, targetLang);
+      setClauses.push(`content_${targetLang} = ?`);
+      params.push(translated);
+    }
+    if (setClauses.length === 0) {
+      return;
+    }
+    setClauses.push('updated_at = ?');
+    params.push(now, id);
     await d1Execute(
       `UPDATE ${tableName}
-       SET content_${onlyLang} = ?,
-           updated_at = ?
+       SET ${setClauses.join(',\n           ')}
        WHERE ${idColumn} = ?`,
-      [translated, now, id],
+      params,
     );
     return;
   }
@@ -192,6 +221,10 @@ async function backfillRow(tableName, idColumn, id, row, contentType) {
          content_pt = ?,
          content_es = ?,
          content_it = ?,
+         content_pl = ?,
+         content_id = ?,
+         content_nl = ?,
+         content_sv = ?,
          translation_status = ?,
          translated_at = ?,
          updated_at = ?,
@@ -208,6 +241,10 @@ async function backfillRow(tableName, idColumn, id, row, contentType) {
       translations.content_pt,
       translations.content_es,
       translations.content_it,
+      translations.content_pl,
+      translations.content_id,
+      translations.content_nl,
+      translations.content_sv,
       'completed',
       now,
       now,
@@ -218,7 +255,7 @@ async function backfillRow(tableName, idColumn, id, row, contentType) {
 }
 
 async function markFailed(tableName, idColumn, id) {
-  if (onlyLang) {
+  if (isIncrementalMode) {
     return;
   }
   await d1Execute(
@@ -304,7 +341,10 @@ async function translateCommunityText(sourceText, contentType, targetLanguage) {
 
 function normalizeOriginalLanguage(originalLanguage, content) {
   if (originalLanguage && String(originalLanguage).trim()) {
-    const lang = String(originalLanguage).trim().toLowerCase().replace('_', '-').split('-')[0];
+    let lang = String(originalLanguage).trim().toLowerCase().replace('_', '-').split('-')[0];
+    if (lang === 'in') {
+      lang = 'id';
+    }
     if (SUPPORTED_LANGUAGES.includes(lang)) {
       return lang;
     }
@@ -350,6 +390,10 @@ function defaultEmojiCountryByLanguage(language) {
     case 'pt': return '\uD83C\uDDF5\uD83C\uDDF9';
     case 'es': return '\uD83C\uDDEA\uD83C\uDDF8';
     case 'it': return '\uD83C\uDDEE\uD83C\uDDF9';
+    case 'pl': return '\uD83C\uDDF5\uD83C\uDDF1';
+    case 'id': return '\uD83C\uDDEE\uD83C\uDDE9';
+    case 'nl': return '\uD83C\uDDF3\uD83C\uDDF1';
+    case 'sv': return '\uD83C\uDDF8\uD83C\uDDEA';
     default: return null;
   }
 }
@@ -365,6 +409,10 @@ function languageName(languageCode) {
     case 'pt': return 'Portuguese';
     case 'es': return 'Spanish';
     case 'it': return 'Italian';
+    case 'pl': return 'Polish';
+    case 'id': return 'Indonesian';
+    case 'nl': return 'Dutch';
+    case 'sv': return 'Swedish';
     default: return 'English';
   }
 }

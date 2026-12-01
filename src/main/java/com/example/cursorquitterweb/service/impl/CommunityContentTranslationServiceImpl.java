@@ -20,7 +20,7 @@ import java.util.UUID;
 public class CommunityContentTranslationServiceImpl implements CommunityContentTranslationService {
 
     private static final Logger logger = LogUtil.getLogger(CommunityContentTranslationServiceImpl.class);
-    private static final String[] SUPPORTED_LANGUAGES = {"zh", "en", "ja", "ko", "de", "fr", "pt", "es", "it"};
+    private static final String[] SUPPORTED_LANGUAGES = {"zh", "en", "ja", "ko", "de", "fr", "pt", "es", "it", "pl", "id", "nl", "sv"};
     private static final int MAX_TRANSLATION_RETRY_COUNT = 5;
     private static final int MAX_TRANSLATION_ATTEMPT_COUNT = MAX_TRANSLATION_RETRY_COUNT + 1;
     private static final long RETRY_BASE_DELAY_MILLIS = 1000L;
@@ -38,6 +38,9 @@ public class CommunityContentTranslationServiceImpl implements CommunityContentT
             int separatorIndex = lang.indexOf('-');
             if (separatorIndex > 0) {
                 lang = lang.substring(0, separatorIndex);
+            }
+            if ("in".equals(lang)) {
+                lang = "id";
             }
             for (String supportedLanguage : SUPPORTED_LANGUAGES) {
                 if (supportedLanguage.equals(lang)) {
