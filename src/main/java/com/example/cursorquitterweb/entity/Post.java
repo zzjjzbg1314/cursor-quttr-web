@@ -40,6 +40,8 @@ public class Post {
 
     private String contentEs;
 
+    private String contentIt;
+
     private String translationStatus = "pending";
 
     private OffsetDateTime translatedAt;
@@ -195,6 +197,14 @@ public class Post {
 
     public void setContentEs(String contentEs) {
         this.contentEs = contentEs;
+    }
+
+    public String getContentIt() {
+        return contentIt;
+    }
+
+    public void setContentIt(String contentIt) {
+        this.contentIt = contentIt;
     }
 
     public String getTranslationStatus() {

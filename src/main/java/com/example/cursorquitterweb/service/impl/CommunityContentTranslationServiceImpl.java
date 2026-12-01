@@ -20,7 +20,7 @@ import java.util.UUID;
 public class CommunityContentTranslationServiceImpl implements CommunityContentTranslationService {
 
     private static final Logger logger = LogUtil.getLogger(CommunityContentTranslationServiceImpl.class);
-    private static final String[] SUPPORTED_LANGUAGES = {"zh", "en", "ja", "ko", "de", "fr", "pt", "es"};
+    private static final String[] SUPPORTED_LANGUAGES = {"zh", "en", "ja", "ko", "de", "fr", "pt", "es", "it"};
     private static final int MAX_TRANSLATION_RETRY_COUNT = 5;
     private static final int MAX_TRANSLATION_ATTEMPT_COUNT = MAX_TRANSLATION_RETRY_COUNT + 1;
     private static final long RETRY_BASE_DELAY_MILLIS = 1000L;

@@ -694,6 +694,7 @@ public class CommentServiceImpl implements CommentService {
         data.put("content_fr", comment.getContentFr());
         data.put("content_pt", comment.getContentPt());
         data.put("content_es", comment.getContentEs());
+        data.put("content_it", comment.getContentIt());
         EntityMapper.putIfNotNull(data, "translation_status", comment.getTranslationStatus());
         if (comment.getTranslatedAt() != null) {
             EntityMapper.putIfNotNull(data, "translated_at", comment.getTranslatedAt());
@@ -723,6 +724,7 @@ public class CommentServiceImpl implements CommentService {
         comment.setContentFr(EntityMapper.getString(row, "content_fr"));
         comment.setContentPt(EntityMapper.getString(row, "content_pt"));
         comment.setContentEs(EntityMapper.getString(row, "content_es"));
+        comment.setContentIt(EntityMapper.getString(row, "content_it"));
         comment.setTranslationStatus(EntityMapper.getString(row, "translation_status"));
         comment.setTranslatedAt(EntityMapper.getOffsetDateTime(row, "translated_at"));
         comment.setEmojiCountry(EntityMapper.getString(row, "emojiCountry"));
@@ -765,6 +767,9 @@ public class CommentServiceImpl implements CommentService {
             case "es":
                 comment.setContentEs(comment.getContent());
                 break;
+            case "it":
+                comment.setContentIt(comment.getContent());
+                break;
             default:
                 break;
         }
@@ -779,6 +784,7 @@ public class CommentServiceImpl implements CommentService {
         comment.setContentFr(null);
         comment.setContentPt(null);
         comment.setContentEs(null);
+        comment.setContentIt(null);
     }
 
     private String resolveEmojiCountry(String requestEmojiCountry, UUID userId, String originalLanguage) {
@@ -818,6 +824,8 @@ public class CommentServiceImpl implements CommentService {
                 return "\uD83C\uDDF5\uD83C\uDDF9";
             case "es":
                 return "\uD83C\uDDEA\uD83C\uDDF8";
+            case "it":
+                return "\uD83C\uDDEE\uD83C\uDDF9";
             default:
                 return null;
         }

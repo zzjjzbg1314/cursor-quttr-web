@@ -27,6 +27,7 @@ public class PostWithUpvotesDto {
     private String contentFr;
     private String contentPt;
     private String contentEs;
+    private String contentIt;
     private String translationStatus;
     private OffsetDateTime translatedAt;
     private String emojiCountry;
@@ -191,6 +192,14 @@ public class PostWithUpvotesDto {
         this.contentEs = contentEs;
     }
 
+    public String getContentIt() {
+        return contentIt;
+    }
+
+    public void setContentIt(String contentIt) {
+        this.contentIt = contentIt;
+    }
+
     public String getTranslationStatus() {
         return translationStatus;
     }
@@ -268,6 +277,7 @@ public class PostWithUpvotesDto {
         this.contentFr = post.getContentFr();
         this.contentPt = post.getContentPt();
         this.contentEs = post.getContentEs();
+        this.contentIt = post.getContentIt();
         this.translationStatus = post.getTranslationStatus();
         this.translatedAt = post.getTranslatedAt();
         this.emojiCountry = post.getEmojiCountry();

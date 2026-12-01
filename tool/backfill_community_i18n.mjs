@@ -1,9 +1,18 @@
 import fs from 'node:fs';
 
-const SUPPORTED_LANGUAGES = ['zh', 'en', 'ja', 'ko', 'de', 'fr', 'pt', 'es'];
+const SUPPORTED_LANGUAGES = ['zh', 'en', 'ja', 'ko', 'de', 'fr', 'pt', 'es', 'it'];
 const DEFAULT_START = '2026-04-01T00:00:00+08:00';
 
-const startDateTime = process.argv[2] || DEFAULT_START;
+const cliArgs = process.argv.slice(2);
+const onlyLangArg = cliArgs.find(arg => arg.startsWith('--only-lang='));
+const onlyLang = onlyLangArg ? onlyLangArg.slice('--only-lang='.length).trim().toLowerCase() : null;
+const positionalArgs = cliArgs.filter(arg => !arg.startsWith('--'));
+const startDateTime = positionalArgs[0] || DEFAULT_START;
+
+if (onlyLang && !SUPPORTED_LANGUAGES.includes(onlyLang)) {
+  throw new Error(`Unsupported --only-lang value: ${onlyLang}`);
+}
+
 const deepSeekApiKey = process.env.DEEPSEEK_API_KEY;
 const deepSeekApiUrl = process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com/chat/completions';
 const deepSeekModel = process.env.DEEPSEEK_API_MODEL || 'deepseek-v4-flash';
@@ -26,27 +35,55 @@ let translatedCommentCount = 0;
 let failedPostCount = 0;
 let failedCommentCount = 0;
 
-console.log(`[backfill] start=${startDateTime}, model=${deepSeekModel}, concurrency=${concurrency}`);
+console.log(`[backfill] start=${startDateTime}, onlyLang=${onlyLang || 'all'}, model=${deepSeekModel}, concurrency=${concurrency}`);
 
-const posts = await d1Query(
-  `SELECT p.*, u.emojiCountry AS user_emojiCountry
-   FROM posts p
-   LEFT JOIN users u ON p.user_id = u.id
-   WHERE p.created_at >= ?
-     AND (p.translation_status IS NULL OR p.translation_status != 'completed')
-   ORDER BY p.created_at ASC`,
-  [startDateTime],
-);
+const targetColumn = onlyLang ? `content_${onlyLang}` : null;
 
-const comments = await d1Query(
-  `SELECT c.*, u.emojiCountry AS user_emojiCountry
-   FROM comments c
-   LEFT JOIN users u ON c.user_id = u.id
-   WHERE c.post_id IN (SELECT post_id FROM posts WHERE created_at >= ?)
-     AND (c.translation_status IS NULL OR c.translation_status != 'completed')
-   ORDER BY c.created_at ASC`,
-  [startDateTime],
-);
+const posts = onlyLang
+  ? await d1Query(
+      `SELECT p.*, u.emojiCountry AS user_emojiCountry
+       FROM posts p
+       LEFT JOIN users u ON p.user_id = u.id
+       WHERE p.created_at >= ?
+         AND (p.is_deleted IS NULL OR p.is_deleted = 0 OR LOWER(CAST(p.is_deleted AS TEXT)) = 'false')
+         AND (p.${targetColumn} IS NULL OR TRIM(p.${targetColumn}) = '')
+       ORDER BY p.created_at DESC`,
+      [startDateTime],
+    )
+  : await d1Query(
+      `SELECT p.*, u.emojiCountry AS user_emojiCountry
+       FROM posts p
+       LEFT JOIN users u ON p.user_id = u.id
+       WHERE p.created_at >= ?
+         AND (p.translation_status IS NULL OR p.translation_status != 'completed')
+       ORDER BY p.created_at ASC`,
+      [startDateTime],
+    );
+
+const comments = onlyLang
+  ? await d1Query(
+      `SELECT c.*, u.emojiCountry AS user_emojiCountry
+       FROM comments c
+       LEFT JOIN users u ON c.user_id = u.id
+       WHERE c.post_id IN (
+           SELECT post_id FROM posts
+           WHERE created_at >= ?
+             AND (is_deleted IS NULL OR is_deleted = 0 OR LOWER(CAST(is_deleted AS TEXT)) = 'false')
+         )
+         AND (c.is_deleted IS NULL OR c.is_deleted = 0 OR LOWER(CAST(c.is_deleted AS TEXT)) = 'false')
+         AND (c.${targetColumn} IS NULL OR TRIM(c.${targetColumn}) = '')
+       ORDER BY c.created_at DESC`,
+      [startDateTime],
+    )
+  : await d1Query(
+      `SELECT c.*, u.emojiCountry AS user_emojiCountry
+       FROM comments c
+       LEFT JOIN users u ON c.user_id = u.id
+       WHERE c.post_id IN (SELECT post_id FROM posts WHERE created_at >= ?)
+         AND (c.translation_status IS NULL OR c.translation_status != 'completed')
+       ORDER BY c.created_at ASC`,
+      [startDateTime],
+    );
 
 console.log(`[backfill] posts=${posts.length}, comments=${comments.length}`);
 
@@ -114,6 +151,22 @@ async function backfillRow(tableName, idColumn, id, row, contentType) {
 
   const originalLanguage = normalizeOriginalLanguage(row.original_language, content);
   const now = new Date().toISOString();
+
+  // 仅增量补译单个目标语种（不覆写既有语种与完成状态）
+  if (onlyLang) {
+    const translated = onlyLang === originalLanguage
+      ? content
+      : await translateCommunityText(content, contentType, onlyLang);
+    await d1Execute(
+      `UPDATE ${tableName}
+       SET content_${onlyLang} = ?,
+           updated_at = ?
+       WHERE ${idColumn} = ?`,
+      [translated, now, id],
+    );
+    return;
+  }
+
   await d1Execute(
     `UPDATE ${tableName} SET translation_status = ?, updated_at = ? WHERE ${idColumn} = ?`,
     ['processing', now, id],
@@ -138,6 +191,7 @@ async function backfillRow(tableName, idColumn, id, row, contentType) {
          content_fr = ?,
          content_pt = ?,
          content_es = ?,
+         content_it = ?,
          translation_status = ?,
          translated_at = ?,
          updated_at = ?,
@@ -153,6 +207,7 @@ async function backfillRow(tableName, idColumn, id, row, contentType) {
       translations.content_fr,
       translations.content_pt,
       translations.content_es,
+      translations.content_it,
       'completed',
       now,
       now,
@@ -163,6 +218,9 @@ async function backfillRow(tableName, idColumn, id, row, contentType) {
 }
 
 async function markFailed(tableName, idColumn, id) {
+  if (onlyLang) {
+    return;
+  }
   await d1Execute(
     `UPDATE ${tableName} SET translation_status = ?, updated_at = ? WHERE ${idColumn} = ?`,
     ['failed', new Date().toISOString(), id],
@@ -291,6 +349,7 @@ function defaultEmojiCountryByLanguage(language) {
     case 'fr': return '\uD83C\uDDEB\uD83C\uDDF7';
     case 'pt': return '\uD83C\uDDF5\uD83C\uDDF9';
     case 'es': return '\uD83C\uDDEA\uD83C\uDDF8';
+    case 'it': return '\uD83C\uDDEE\uD83C\uDDF9';
     default: return null;
   }
 }
@@ -305,6 +364,7 @@ function languageName(languageCode) {
     case 'fr': return 'French';
     case 'pt': return 'Portuguese';
     case 'es': return 'Spanish';
+    case 'it': return 'Italian';
     default: return 'English';
   }
 }

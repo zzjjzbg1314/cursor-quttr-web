@@ -332,6 +332,8 @@ public class DeepSeekApiUtil {
                 return "Portuguese";
             case "es":
                 return "Spanish";
+            case "it":
+                return "Italian";
             default:
                 return "English";
         }
