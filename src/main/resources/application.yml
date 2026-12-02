@@ -207,9 +207,9 @@ upush:
 # RevenueCat 订阅 Webhook 与 REST API 同步配置
 revenuecat:
   # Webhook 鉴权令牌（需与 RevenueCat 后台 Authorization header value 一致，支持带或不带 "Bearer " 前缀）
-  webhook-auth-token: ${REVENUECAT_WEBHOOK_AUTH_TOKEN:}
-  # RevenueCat Secret API Key（可选，用于单用户/历史存量主动回刷同步）
-  api-secret-key: ${REVENUECAT_SECRET_API_KEY:}
+  webhook-auth-token: ${REVENUECAT_WEBHOOK_AUTH_TOKEN:b50c221384f5a1a69b51342800046b88194aaaf6db36dbf6}
+  # RevenueCat Secret API Key（用于单用户/历史存量主动回刷同步）
+  api-secret-key: ${REVENUECAT_SECRET_API_KEY:sk_mdiaaInwCydBpvuHbqdLCoxbaTXWd}
   api-base-url: ${REVENUECAT_API_BASE_URL:https://api.revenuecat.com/v1}
   entitlement-id: ${REVENUECAT_ENTITLEMENT_ID:pro}
   allow-sandbox: ${REVENUECAT_ALLOW_SANDBOX:true}
