@@ -8,9 +8,12 @@ import com.example.cursorquitterweb.service.GlPostLikeService;
 import com.example.cursorquitterweb.service.GlPostService;
 import com.example.cursorquitterweb.util.CloudflareD1Util;
 import com.example.cursorquitterweb.util.EntityMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -31,6 +34,13 @@ public class GlPostServiceImpl implements GlPostService {
 
     @Autowired
     private GlCommentService commentService;
+
+    private static final String VISIBLE_GL_POST_COUNT_CACHE_KEY = "visible_posts_gl_count";
+    private final Cache<String, Long> visiblePostCountCache =
+        Caffeine.newBuilder()
+            .maximumSize(2)
+            .expireAfterWrite(Duration.ofSeconds(60))
+            .build();
 
     @Override
     public Optional<GlPost> findById(UUID postId) {
@@ -67,6 +77,7 @@ public class GlPostServiceImpl implements GlPostService {
     public void deletePost(UUID postId) {
         String sql = "UPDATE posts_gl SET is_deleted = ?, updated_at = ? WHERE post_id = ?";
         d1Util.execute(sql, true, EntityMapper.offsetDateTimeToString(OffsetDateTime.now()), EntityMapper.uuidToString(postId));
+        visiblePostCountCache.invalidateAll();
     }
 
     @Override
@@ -131,24 +142,49 @@ public class GlPostServiceImpl implements GlPostService {
     public PostPageResult getAllPostsWithUpvotesAndCount(int page, int size, String sortBy, String sortDir) {
         String validSortBy = validateSortField(sortBy);
         String validSortDir = sortDir.equalsIgnoreCase("asc") ? "ASC" : "DESC";
-        String sql = String.format(
-            "SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, " +
-            "COALESCE(pl.like_count, 0) as upvotes, COALESCE(comment_counts.comment_count, 0) as comment_count, COUNT(*) OVER() as total_count " +
-            "FROM posts_gl p " +
-            "LEFT JOIN post_likes_gl pl ON p.post_id = pl.post_id " +
-            "LEFT JOIN (SELECT post_id, COUNT(*) as comment_count FROM comments_gl WHERE is_deleted = ? GROUP BY post_id) comment_counts ON p.post_id = comment_counts.post_id " +
-            "WHERE p.is_deleted = ? ORDER BY p.%s %s LIMIT ? OFFSET ?",
-            validSortBy, validSortDir
-        );
-
+        Long cachedTotal = visiblePostCountCache.getIfPresent(VISIBLE_GL_POST_COUNT_CACHE_KEY);
         int offset = page * size;
-        List<Map<String, Object>> rows = d1Util.queryList(sql, false, false, size, offset);
-
+        List<Map<String, Object>> rows;
         long totalElements = 0;
+
+        if (cachedTotal == null) {
+            String sql = String.format(
+                "WITH paged_posts AS (SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, COALESCE(pl.like_count, 0) as upvotes " +
+                "FROM posts_gl p " +
+                "LEFT JOIN post_likes_gl pl ON p.post_id = pl.post_id " +
+                "WHERE p.is_deleted = ? " +
+                "ORDER BY p.%s %s LIMIT ? OFFSET ?) " +
+                "SELECT p.*, (SELECT COUNT(*) FROM posts_gl WHERE is_deleted = ?) as total_count, COALESCE(comment_counts.comment_count, 0) as comment_count " +
+                "FROM paged_posts p " +
+                "LEFT JOIN (SELECT post_id, COUNT(*) as comment_count FROM comments_gl WHERE is_deleted = ? AND post_id IN (SELECT post_id FROM paged_posts) GROUP BY post_id) comment_counts ON p.post_id = comment_counts.post_id " +
+                "ORDER BY p.%s %s",
+                validSortBy, validSortDir, validSortBy, validSortDir
+            );
+            rows = d1Util.queryList(sql, false, size, offset, false, false);
+        } else {
+            String sql = String.format(
+                "WITH paged_posts AS (SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, COALESCE(pl.like_count, 0) as upvotes " +
+                "FROM posts_gl p " +
+                "LEFT JOIN post_likes_gl pl ON p.post_id = pl.post_id " +
+                "WHERE p.is_deleted = ? " +
+                "ORDER BY p.%s %s LIMIT ? OFFSET ?) " +
+                "SELECT p.*, COALESCE(comment_counts.comment_count, 0) as comment_count " +
+                "FROM paged_posts p " +
+                "LEFT JOIN (SELECT post_id, COUNT(*) as comment_count FROM comments_gl WHERE is_deleted = ? AND post_id IN (SELECT post_id FROM paged_posts) GROUP BY post_id) comment_counts ON p.post_id = comment_counts.post_id " +
+                "ORDER BY p.%s %s",
+                validSortBy, validSortDir, validSortBy, validSortDir
+            );
+            rows = d1Util.queryList(sql, false, size, offset, false);
+            if (!rows.isEmpty()) {
+                totalElements = cachedTotal;
+            }
+        }
+
         List<PostWithUpvotesDto> content = new ArrayList<>();
         for (Map<String, Object> row : rows) {
             if (totalElements == 0 && row.get("total_count") != null) {
                 totalElements = ((Number) row.get("total_count")).longValue();
+                visiblePostCountCache.put(VISIBLE_GL_POST_COUNT_CACHE_KEY, totalElements);
             }
             GlPost post = new GlPost();
             post.setPostId(EntityMapper.getUUID(row, "post_id"));
@@ -221,6 +257,7 @@ public class GlPostServiceImpl implements GlPostService {
             post.setUpdatedAt(OffsetDateTime.now());
             post.setIsDeleted(false);
             d1Util.insert("posts_gl", postToMap(post));
+            visiblePostCountCache.invalidateAll();
         } else {
             d1Util.updateById("posts_gl", postToMap(post), "post_id", EntityMapper.uuidToString(post.getPostId()));
         }

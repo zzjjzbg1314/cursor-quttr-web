@@ -11,9 +11,12 @@ import com.example.cursorquitterweb.service.CommunityContentTranslationService;
 import com.example.cursorquitterweb.service.UserService;
 import com.example.cursorquitterweb.util.CloudflareD1Util;
 import com.example.cursorquitterweb.util.EntityMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,6 +47,13 @@ public class PostServiceImpl implements PostService {
 
     @Autowired
     private UserService userService;
+
+    private static final String VISIBLE_POST_COUNT_CACHE_KEY = "visible_posts_count";
+    private final Cache<String, Long> visiblePostCountCache =
+        Caffeine.newBuilder()
+            .maximumSize(2)
+            .expireAfterWrite(Duration.ofSeconds(60))
+            .build();
     
     @Override
     public Optional<Post> findById(UUID postId) {
@@ -81,6 +91,7 @@ public class PostServiceImpl implements PostService {
         post.setEmojiCountry(resolveEmojiCountry(emojiCountry, userId, normalizedLanguage));
         setOriginalLanguageContent(post);
         Post savedPost = savePost(post);
+        visiblePostCountCache.invalidateAll();
         communityContentTranslationService.translatePostAsync(savedPost.getPostId(), savedPost.getContent(), savedPost.getOriginalLanguage());
         return savedPost;
     }
@@ -108,6 +119,7 @@ public class PostServiceImpl implements PostService {
     public void deletePost(UUID postId) {
         String sql = "UPDATE posts SET is_deleted = ?, updated_at = ? WHERE post_id = ?";
         d1Util.execute(sql, true, EntityMapper.offsetDateTimeToString(OffsetDateTime.now()), EntityMapper.uuidToString(postId));
+        visiblePostCountCache.invalidateAll();
     }
     
     @Override
@@ -230,32 +242,56 @@ public class PostServiceImpl implements PostService {
         String validSortBy = validateSortField(sortBy);
         String validSortDir = sortDir.equalsIgnoreCase("asc") ? "ASC" : "DESC";
         
-        // 先取本页再聚合评论；独立子查询仅统计可见帖子，避免为全部帖子关联点赞。
-        String sql = String.format(
-            "WITH paged_posts AS (SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, p.original_language, p.content_zh, p.content_en, p.content_ja, p.content_ko, p.content_de, p.content_fr, p.content_pt, p.content_es, p.content_it, p.content_pl, p.content_id, p.content_nl, p.content_sv, p.translation_status, p.translated_at, p.emojiCountry, COALESCE(pl.like_count, 0) as upvotes" +
-            " FROM posts p" +
-            " LEFT JOIN post_likes pl ON p.post_id = pl.post_id" +
-            " WHERE p.is_deleted = ?" +
-            " ORDER BY p.%s %s LIMIT ? OFFSET ?) SELECT p.*, (SELECT COUNT(*) FROM posts WHERE is_deleted = ?) as total_count, COALESCE(comment_counts.comment_count, 0) as comment_count" +
-            " FROM paged_posts p" +
-            " LEFT JOIN (SELECT post_id, COUNT(*) as comment_count" +
-            " FROM comments" +
-            " WHERE is_deleted = ? AND post_id IN (SELECT post_id" +
-            " FROM paged_posts) GROUP BY post_id) comment_counts ON p.post_id = comment_counts.post_id" +
-            " ORDER BY p.%s %s",
-            validSortBy, validSortDir, validSortBy, validSortDir
-        );
-        
+        // 先取本页再聚合评论；60 秒内复用缓存总数，避免每次翻页重复扫全表 COUNT(*)。
+        Long cachedTotal = visiblePostCountCache.getIfPresent(VISIBLE_POST_COUNT_CACHE_KEY);
         int offset = page * size;
-        List<Map<String, Object>> rows = d1Util.queryList(sql, false, size, offset, false, false);
-        
+        List<Map<String, Object>> rows;
         long totalElements = 0;
+
+        if (cachedTotal == null) {
+            String sql = String.format(
+                "WITH paged_posts AS (SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, p.original_language, p.content_zh, p.content_en, p.content_ja, p.content_ko, p.content_de, p.content_fr, p.content_pt, p.content_es, p.content_it, p.content_pl, p.content_id, p.content_nl, p.content_sv, p.translation_status, p.translated_at, p.emojiCountry, COALESCE(pl.like_count, 0) as upvotes" +
+                " FROM posts p" +
+                " LEFT JOIN post_likes pl ON p.post_id = pl.post_id" +
+                " WHERE p.is_deleted = ?" +
+                " ORDER BY p.%s %s LIMIT ? OFFSET ?) SELECT p.*, (SELECT COUNT(*) FROM posts WHERE is_deleted = ?) as total_count, COALESCE(comment_counts.comment_count, 0) as comment_count" +
+                " FROM paged_posts p" +
+                " LEFT JOIN (SELECT post_id, COUNT(*) as comment_count" +
+                " FROM comments" +
+                " WHERE is_deleted = ? AND post_id IN (SELECT post_id" +
+                " FROM paged_posts) GROUP BY post_id) comment_counts ON p.post_id = comment_counts.post_id" +
+                " ORDER BY p.%s %s",
+                validSortBy, validSortDir, validSortBy, validSortDir
+            );
+            rows = d1Util.queryList(sql, false, size, offset, false, false);
+        } else {
+            String sql = String.format(
+                "WITH paged_posts AS (SELECT p.post_id, p.user_id, p.user_nickname, p.user_stage, p.avatar_url, p.content, p.is_deleted, p.created_at, p.updated_at, p.original_language, p.content_zh, p.content_en, p.content_ja, p.content_ko, p.content_de, p.content_fr, p.content_pt, p.content_es, p.content_it, p.content_pl, p.content_id, p.content_nl, p.content_sv, p.translation_status, p.translated_at, p.emojiCountry, COALESCE(pl.like_count, 0) as upvotes" +
+                " FROM posts p" +
+                " LEFT JOIN post_likes pl ON p.post_id = pl.post_id" +
+                " WHERE p.is_deleted = ?" +
+                " ORDER BY p.%s %s LIMIT ? OFFSET ?) SELECT p.*, COALESCE(comment_counts.comment_count, 0) as comment_count" +
+                " FROM paged_posts p" +
+                " LEFT JOIN (SELECT post_id, COUNT(*) as comment_count" +
+                " FROM comments" +
+                " WHERE is_deleted = ? AND post_id IN (SELECT post_id" +
+                " FROM paged_posts) GROUP BY post_id) comment_counts ON p.post_id = comment_counts.post_id" +
+                " ORDER BY p.%s %s",
+                validSortBy, validSortDir, validSortBy, validSortDir
+            );
+            rows = d1Util.queryList(sql, false, size, offset, false);
+            if (!rows.isEmpty()) {
+                totalElements = cachedTotal;
+            }
+        }
+        
         List<PostWithUpvotesDto> content = new ArrayList<>();
         
         for (Map<String, Object> row : rows) {
-            // 从第一行获取总数（所有行的 total_count 都相同）
+            // 从第一行获取总数（缓存未命中时回填 60 秒短缓存）
             if (totalElements == 0 && row.get("total_count") != null) {
                 totalElements = ((Number) row.get("total_count")).longValue();
+                visiblePostCountCache.put(VISIBLE_POST_COUNT_CACHE_KEY, totalElements);
             }
             
             // 直接使用查询结果构建Post对象，避免额外的Map转换

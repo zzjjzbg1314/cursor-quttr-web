@@ -18,11 +18,15 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import java.time.OffsetDateTime;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -38,11 +42,123 @@ public class UserServiceImpl implements UserService {
     private CloudflareD1Util d1Util;
 
     private static final String CHALLENGE_DAYS_LEADERBOARD_CACHE_KEY = "top200";
+    private static final String ACTIVE_RANK_SNAPSHOT_CACHE_KEY = "active_rank_snapshot";
+    private static final String TOTAL_USERS_COUNT_CACHE_KEY = "total_users";
+
     private final Cache<String, List<UserChallengeRankDto>> challengeDaysLeaderboardCache =
         Caffeine.newBuilder()
             .maximumSize(2)
             .expireAfterWrite(Duration.ofDays(1))
             .build();
+
+    private final Cache<String, ActiveChallengeRankSnapshot> activeChallengeRankSnapshotCache =
+        Caffeine.newBuilder()
+            .maximumSize(2)
+            .expireAfterWrite(Duration.ofMinutes(10))
+            .build();
+
+    private final Cache<String, Long> totalUsersCountCache =
+        Caffeine.newBuilder()
+            .maximumSize(2)
+            .expireAfterWrite(Duration.ofMinutes(5))
+            .build();
+
+    private final Object activeRankSnapshotLock = new Object();
+
+    private static final class ActiveRankEntry implements Comparable<ActiveRankEntry> {
+        final String userId;
+        final String challengeResetTime;
+        final String effectiveCreatedAt;
+
+        ActiveRankEntry(String userId, String challengeResetTime, String effectiveCreatedAt) {
+            this.userId = userId;
+            this.challengeResetTime = challengeResetTime;
+            this.effectiveCreatedAt = effectiveCreatedAt;
+        }
+
+        @Override
+        public int compareTo(ActiveRankEntry other) {
+            int cmp = this.challengeResetTime.compareTo(other.challengeResetTime);
+            if (cmp != 0) {
+                return cmp;
+            }
+            cmp = this.effectiveCreatedAt.compareTo(other.effectiveCreatedAt);
+            if (cmp != 0) {
+                return cmp;
+            }
+            return this.userId.compareTo(other.userId);
+        }
+    }
+
+    private static final class ActiveChallengeRankSnapshot {
+        final List<ActiveRankEntry> sortedEntries;
+        final Map<String, Long> rankByUserId;
+        final Set<String> invalidatedUserIds = ConcurrentHashMap.newKeySet();
+
+        ActiveChallengeRankSnapshot(List<ActiveRankEntry> sortedEntries, Map<String, Long> rankByUserId) {
+            this.sortedEntries = sortedEntries;
+            this.rankByUserId = rankByUserId;
+        }
+    }
+
+    private void markUserRankDirty(UUID userId) {
+        if (userId == null) {
+            return;
+        }
+        ActiveChallengeRankSnapshot snapshot = activeChallengeRankSnapshotCache.getIfPresent(ACTIVE_RANK_SNAPSHOT_CACHE_KEY);
+        if (snapshot != null) {
+            snapshot.invalidatedUserIds.add(EntityMapper.uuidToString(userId));
+        }
+    }
+
+    private long getCachedTotalUsersCount() {
+        Long cached = totalUsersCountCache.getIfPresent(TOTAL_USERS_COUNT_CACHE_KEY);
+        if (cached != null) {
+            return cached;
+        }
+        long count = d1Util.countTable("users");
+        totalUsersCountCache.put(TOTAL_USERS_COUNT_CACHE_KEY, count);
+        return count;
+    }
+
+    private ActiveChallengeRankSnapshot getOrLoadActiveRankSnapshot(String cutoffStr) {
+        ActiveChallengeRankSnapshot cached = activeChallengeRankSnapshotCache.getIfPresent(ACTIVE_RANK_SNAPSHOT_CACHE_KEY);
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (activeRankSnapshotLock) {
+            cached = activeChallengeRankSnapshotCache.getIfPresent(ACTIVE_RANK_SNAPSHOT_CACHE_KEY);
+            if (cached != null) {
+                return cached;
+            }
+            // 使用覆盖索引 idx_users_active_rank_cover 一次读取近 30 天活跃用户，供 10 分钟内所有排名查询共享。
+            String sql = "SELECT id, challenge_reset_time, created_at " +
+                         "FROM users " +
+                         "WHERE lastlogin_time IS NOT NULL " +
+                         "AND lastlogin_time >= ? " +
+                         "AND challenge_reset_time IS NOT NULL";
+            List<Map<String, Object>> rows = d1Util.queryList(sql, cutoffStr);
+            List<ActiveRankEntry> entries = new ArrayList<>(rows.size());
+            for (Map<String, Object> row : rows) {
+                String id = EntityMapper.getString(row, "id");
+                String resetTime = EntityMapper.getString(row, "challenge_reset_time");
+                if (id == null || id.isEmpty() || resetTime == null || resetTime.isEmpty()) {
+                    continue;
+                }
+                String createdAt = EntityMapper.getString(row, "created_at");
+                String effectiveCreatedAt = (createdAt != null && !createdAt.isEmpty()) ? createdAt : resetTime;
+                entries.add(new ActiveRankEntry(id, resetTime, effectiveCreatedAt));
+            }
+            Collections.sort(entries);
+            Map<String, Long> rankMap = new HashMap<>(entries.size() * 4 / 3 + 1);
+            for (int i = 0; i < entries.size(); i++) {
+                rankMap.put(entries.get(i).userId, (long) (i + 1));
+            }
+            ActiveChallengeRankSnapshot snapshot = new ActiveChallengeRankSnapshot(entries, rankMap);
+            activeChallengeRankSnapshotCache.put(ACTIVE_RANK_SNAPSHOT_CACHE_KEY, snapshot);
+            return snapshot;
+        }
+    }
     
     @Override
     public Optional<User> findById(UUID id) {
@@ -66,12 +182,15 @@ public class UserServiceImpl implements UserService {
             }
             Map<String, Object> data = userToMap(user);
             d1Util.insert("users", data);
+            totalUsersCountCache.invalidateAll();
+            markUserRankDirty(user.getId());
             return user;
         } else {
             // 更新记录
             user.preUpdate();
             Map<String, Object> data = userToMap(user);
             d1Util.updateById("users", data, "id", EntityMapper.uuidToString(user.getId()));
+            markUserRankDirty(user.getId());
             return user;
         }
     }
@@ -106,6 +225,8 @@ public class UserServiceImpl implements UserService {
     public void deleteUser(UUID id) {
         logger.info("删除用户，ID: {}", id);
         d1Util.deleteById("users", "id", EntityMapper.uuidToString(id));
+        totalUsersCountCache.invalidateAll();
+        markUserRankDirty(id);
     }
     
     @Override
@@ -193,6 +314,7 @@ public class UserServiceImpl implements UserService {
             EntityMapper.uuidToString(userId));
         
         if (updatedRows > 0) {
+            markUserRankDirty(userId);
             logger.info("用户挑战时间重置成功，用户ID: {}, 已写入复发记录: {}, 持续天数: {}, 已自动增加重启次数",
                 userId, relapseRecordId, durationDays);
         } else {
@@ -409,44 +531,51 @@ public class UserServiceImpl implements UserService {
     @Override
     public Long getUserRankByChallengeResetTime(UUID userId) {
         logger.debug("查询用户戒色排名（challenge_reset_time），用户ID: {}", userId);
+        if (userId == null) {
+            return null;
+        }
 
-        OffsetDateTime cutoff = OffsetDateTime.now().minusDays(30);
-        String sql =
-            "SELECT " +
-            "  (SELECT COUNT(*) + 1 FROM users u2 " +
-            "   WHERE u2.challenge_reset_time IS NOT NULL " +
-            "     AND u2.lastlogin_time IS NOT NULL " +
-            "     AND u2.lastlogin_time >= ? AND ( " +
-            "     u2.challenge_reset_time < u1.challenge_reset_time OR " +
-            "     (u2.challenge_reset_time = u1.challenge_reset_time AND ( " +
-            "        COALESCE(u2.created_at, u2.challenge_reset_time) < COALESCE(u1.created_at, u1.challenge_reset_time) OR " +
-            "        (COALESCE(u2.created_at, u2.challenge_reset_time) = COALESCE(u1.created_at, u1.challenge_reset_time) AND u2.id < u1.id) " +
-            "     )) " +
-            "   ) " +
-            "  ) AS rank " +
-            "FROM users u1 " +
-            "WHERE u1.id = ? AND u1.challenge_reset_time IS NOT NULL " +
-            "AND u1.lastlogin_time IS NOT NULL AND u1.lastlogin_time >= ?";
+        String cutoffStr = EntityMapper.offsetDateTimeToString(OffsetDateTime.now().minusDays(30));
+        String userIdStr = EntityMapper.uuidToString(userId);
+        ActiveChallengeRankSnapshot snapshot = getOrLoadActiveRankSnapshot(cutoffStr);
 
-        Map<String, Object> row = d1Util.queryOne(sql,
-            EntityMapper.offsetDateTimeToString(cutoff),
-            EntityMapper.uuidToString(userId),
-            EntityMapper.offsetDateTimeToString(cutoff));
-        if (row == null || row.isEmpty()) {
+        if (!snapshot.invalidatedUserIds.contains(userIdStr)) {
+            Long cachedRank = snapshot.rankByUserId.get(userIdStr);
+            if (cachedRank != null) {
+                return cachedRank;
+            }
+        }
+
+        // 兜底：新注册、刚登录或刚重置挑战的用户仅按主键查询单行（1 row read），并在内存快照上二分计算精确排名。
+        String userSql = "SELECT id, challenge_reset_time, created_at, lastlogin_time " +
+                         "FROM users WHERE id = ? LIMIT 1";
+        Map<String, Object> userRow = d1Util.queryOne(userSql, userIdStr);
+        if (userRow == null || userRow.isEmpty()) {
             logger.warn("用户不存在或没有挑战开始时间，无法查询戒色排名，用户ID: {}", userId);
             return null;
         }
 
-        Object value = row.values().iterator().next();
-        if (value instanceof Number) {
-            return ((Number) value).longValue();
-        }
-        try {
-            return Long.parseLong(value.toString());
-        } catch (NumberFormatException e) {
-            logger.warn("戒色排名解析失败，用户ID: {}, 原始值: {}", userId, value);
+        String resetTime = EntityMapper.getString(userRow, "challenge_reset_time");
+        String lastLoginTime = EntityMapper.getString(userRow, "lastlogin_time");
+        if (resetTime == null || resetTime.isEmpty()
+            || lastLoginTime == null || lastLoginTime.isEmpty()
+            || lastLoginTime.compareTo(cutoffStr) < 0) {
             return null;
         }
+
+        String createdAt = EntityMapper.getString(userRow, "created_at");
+        String effectiveCreatedAt = (createdAt != null && !createdAt.isEmpty()) ? createdAt : resetTime;
+        ActiveRankEntry target = new ActiveRankEntry(userIdStr, resetTime, effectiveCreatedAt);
+
+        int idx = Collections.binarySearch(snapshot.sortedEntries, target);
+        int insertPos = idx >= 0 ? idx : -(idx + 1);
+        long strictlyBefore = insertPos;
+        Long oldRank = snapshot.rankByUserId.get(userIdStr);
+        if (oldRank != null && (oldRank - 1) < insertPos) {
+            // 排除该用户在旧快照中尚未更新的位置，避免把自己算进比自己靠前的人数。
+            strictlyBefore -= 1;
+        }
+        return strictlyBefore + 1L;
     }
     
     @Override
@@ -591,6 +720,7 @@ public class UserServiceImpl implements UserService {
         User user = userOpt.get();
         user.setLastLoginTime(time);
         user.setUpdatedAt(now);
+        markUserRankDirty(userId);
         return user;
     }
 
@@ -609,7 +739,7 @@ public class UserServiceImpl implements UserService {
 
         long relapseCount = user.getRestartCount() != null ? user.getRestartCount().longValue() : 0L;
         Long rank = getUserRankByChallengeResetTime(userId);
-        long totalUsers = d1Util.countTable("users");
+        long totalUsers = getCachedTotalUsersCount();
 
         String historySql = "SELECT challenge_start_time, relapse_time, duration_days " +
                             "FROM challenge_relapse_records " +
