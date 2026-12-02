@@ -19,6 +19,10 @@ spring:
     import: optional:file:./secrets/music-mv-auth.properties
   application:
     name: cursor-quitter-web
+  servlet:
+    multipart:
+      max-file-size: ${MULTIPART_MAX_FILE_SIZE:10MB}
+      max-request-size: ${MULTIPART_MAX_REQUEST_SIZE:15MB}
 
   # 数据库配置 - Cloudflare D1
   # 已禁用 JPA，只使用 Cloudflare D1 HTTP API

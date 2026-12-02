@@ -3,6 +3,7 @@ package com.example.cursorquitterweb.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.apache.http.client.config.CookieSpecs;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
@@ -63,6 +64,8 @@ public class WebConfig implements WebMvcConfigurer {
                 .setConnectTimeout(8000)   // 连接超时8秒（优化：减少等待时间）
                 .setSocketTimeout(25000)   // 读取超时25秒（优化：减少等待时间）
                 .setConnectionRequestTimeout(3000)  // 从连接池获取连接超时3秒（优化）
+                // 后端 RestTemplate 均为无状态 API 调用，忽略响应 Cookie 以避免 Cloudflare __cf_bm 解析告警
+                .setCookieSpec(CookieSpecs.IGNORE_COOKIES)
                 // 启用重定向
                 .setRedirectsEnabled(true)
                 .setMaxRedirects(3)
