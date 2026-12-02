@@ -204,6 +204,16 @@ upush:
   # Android App Master Secret
   android-master-secret: ${UPUSH_ANDROID_MASTER_SECRET:s6uz1fhnt7qbp6qwguu7rjwhbkwlk8tt}
 
+# RevenueCat 订阅 Webhook 与 REST API 同步配置
+revenuecat:
+  # Webhook 鉴权令牌（需与 RevenueCat 后台 Authorization header value 一致，支持带或不带 "Bearer " 前缀）
+  webhook-auth-token: ${REVENUECAT_WEBHOOK_AUTH_TOKEN:}
+  # RevenueCat Secret API Key（可选，用于单用户/历史存量主动回刷同步）
+  api-secret-key: ${REVENUECAT_SECRET_API_KEY:}
+  api-base-url: ${REVENUECAT_API_BASE_URL:https://api.revenuecat.com/v1}
+  entitlement-id: ${REVENUECAT_ENTITLEMENT_ID:pro}
+  allow-sandbox: ${REVENUECAT_ALLOW_SANDBOX:true}
+
 # AI 音乐 MV 独立子模块。
 # 默认关闭，关闭时不会注册接口、访问独立 D1 或启动任何后台任务。
 # 这里严禁复用 cloudflare.d1.database-id 和 cloudflare.r2.bucket。
