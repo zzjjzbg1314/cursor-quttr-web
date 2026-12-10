@@ -11,7 +11,10 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -111,10 +114,34 @@ public class CommunityContentTranslationServiceImpl implements CommunityContentT
 
     private Map<String, Object> buildTranslations(String content, String normalizedLanguage, String contentType) {
         Map<String, Object> translations = new HashMap<>();
+        List<String> targetLanguages = new ArrayList<>();
         for (String targetLanguage : SUPPORTED_LANGUAGES) {
-            String translatedContent = normalizedLanguage.equals(targetLanguage)
-                    ? content
-                    : deepSeekApiUtil.translateCommunityText(content, contentType, targetLanguage, null);
+            if (normalizedLanguage.equals(targetLanguage)) {
+                translations.put("content_" + targetLanguage, content);
+            } else {
+                targetLanguages.add(targetLanguage);
+            }
+        }
+
+        // 优先单次批量翻译 12 语种，失败或缺失项再逐语种兜底（兼容旧单测与异常恢复）。
+        Map<String, String> batchResults = Collections.emptyMap();
+        if (!targetLanguages.isEmpty()) {
+            try {
+                Map<String, String> response = deepSeekApiUtil.translateCommunityTextBatch(
+                    content, contentType, normalizedLanguage, targetLanguages);
+                if (response != null) {
+                    batchResults = response;
+                }
+            } catch (Exception e) {
+                logger.warn("批量翻译调用异常，回退逐语种翻译，contentType: {}, err: {}", contentType, e.getMessage());
+            }
+        }
+
+        for (String targetLanguage : targetLanguages) {
+            String translatedContent = batchResults.get(targetLanguage);
+            if (translatedContent == null || translatedContent.trim().isEmpty()) {
+                translatedContent = deepSeekApiUtil.translateCommunityText(content, contentType, targetLanguage, null);
+            }
             translations.put("content_" + targetLanguage, translatedContent);
         }
         return translations;

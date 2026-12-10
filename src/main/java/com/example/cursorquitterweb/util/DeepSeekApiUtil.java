@@ -1,26 +1,41 @@
 package com.example.cursorquitterweb.util;
 
+import com.example.cursorquitterweb.communityseed.CommunityContentQualityGuard;
+import com.example.cursorquitterweb.communityseed.CommunitySeedPromptModels;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * DeepSeek API工具类
- * 用于调用DeepSeek API生成戒色主题的英文内容
+ * 用于调用DeepSeek API生成拟真多语言戒色社区内容与批量翻译
  */
 @Component
 public class DeepSeekApiUtil {
     
     private static final Logger logger = LogUtil.getLogger(DeepSeekApiUtil.class);
+
+    private static final String REALISTIC_COMMUNITY_SYSTEM_PROMPT =
+        "You are simulating an ordinary, anonymous human member posting from their phone in a private porn-recovery / self-control app community (similar to r/pornfree or r/NoFap). " +
+        "Write in a grounded, casual, imperfect human voice — never like an AI assistant, life coach, therapist, or motivational poster. " +
+        "Hard rules: " +
+        "1) Never use AI clichés such as 'journey', 'huge step', 'proud of you for speaking up', 'brave step', 'today marks another day', 'every moment of resistance', 'we are all in this together', 'stay strong everyone', 'testament to', 'your strength inspires', 'keep pushing forward'. " +
+        "2) No titles, no markdown, no bullet lists, no hashtags, no quotation marks around the message, no meta commentary. Only use an emoji rarely (at most 1 subtle emoji, usually 0). " +
+        "3) Use safe, non-explicit language and avoid profanity or swear words in any language (must pass App Store / Google Play community moderation). " +
+        "4) Return ONLY the raw message text in the requested language.";
     
     @Value("${deepseek.api.key:}")
     private String apiKey;
@@ -35,56 +50,163 @@ public class DeepSeekApiUtil {
     private final ObjectMapper objectMapper;
     
     public DeepSeekApiUtil() {
-        this.restTemplate = new RestTemplate();
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(10000);
+        factory.setReadTimeout(45000);
+        this.restTemplate = new RestTemplate(factory);
         this.objectMapper = new ObjectMapper();
     }
-    
+
     /**
-     * 生成戒色主题的英文帖子内容
-     * 
-     * @return 生成的帖子内容
+     * 生成带完整人设、戒色天数、题材与历史防重约束的拟真社区帖子。
+     * API 异常时返回 null，绝不静默降级为写死鸡汤模板。
+     */
+    public String generateRealisticSeedPost(CommunitySeedPromptModels.SeedPostRequest req) {
+        String targetLanguageName = languageName(req.getLanguageCode());
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("Write a single community post in natural, colloquial ").append(targetLanguageName)
+            .append(" as if typed quickly on a smartphone.\n\n")
+            .append("Your persona:\n")
+            .append("- Handle: ").append(req.getNickname()).append(" (age ").append(req.getAge())
+            .append(", country ").append(req.getCountryCode()).append(")\n")
+            .append("- Current clean streak: Day ").append(req.getStreakDays())
+            .append(" (best streak: ").append(req.getBestRecord())
+            .append(" days, past resets: ").append(req.getRestartCount()).append(")\n")
+            .append("- Personality archetype: ").append(req.getArchetype()).append("\n")
+            .append("- Writing quirks: ").append(req.getToneNotes()).append("\n")
+            .append("- Local time context: ").append(req.getLocalTimeContext()).append("\n\n")
+            .append("Topic & angle (").append(req.getTopicType()).append("):\n")
+            .append(req.getTopicInstruction()).append("\n\n")
+            .append("Length & rhythm:\n")
+            .append(req.getLengthInstruction()).append("\n")
+            .append("Consistency rule: If you mention your day count, it MUST match Day ").append(req.getStreakDays())
+            .append(". Do not end with a cheesy slogan or exclamation spam.\n");
+
+        if (!req.getAuthorOwnPreviousPosts().isEmpty()) {
+            prompt.append("\nYour own recent past posts in this community (stay consistent with your personal story; you may optionally reference progress since then naturally, without contradicting yourself):\n");
+            int ownLimit = Math.min(2, req.getAuthorOwnPreviousPosts().size());
+            for (int i = 0; i < ownLimit; i++) {
+                prompt.append("- ").append(truncateForPrompt(req.getAuthorOwnPreviousPosts().get(i), 150)).append("\n");
+            }
+        }
+
+        if (!req.getRecentPostPreviews().isEmpty()) {
+            prompt.append("\nRecent posts in the feed (DO NOT reuse their opening lines, exact situation, or wording):\n");
+            int limit = Math.min(8, req.getRecentPostPreviews().size());
+            for (int i = 0; i < limit; i++) {
+                prompt.append("- ").append(truncateForPrompt(req.getRecentPostPreviews().get(i), 110)).append("\n");
+            }
+        }
+        prompt.append("\nOutput only the post text in ").append(targetLanguageName).append(".");
+
+        return callChatCompletion(REALISTIC_COMMUNITY_SYSTEM_PROMPT, prompt.toString(), 0.95, 1200, 0.45, 0.45);
+    }
+
+    /**
+     * 生成紧扣原帖上下文、区分既有评论视角的拟真评论（支持种子帖互动与真实用户冷帖温暖托底）。
+     */
+    public String generateRealisticSeedComment(CommunitySeedPromptModels.SeedCommentRequest req) {
+        String targetLanguageName = languageName(req.getTargetLanguage());
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("Write ONE natural comment in colloquial ").append(targetLanguageName)
+            .append(" responding directly to the specific details in the post below.\n\n")
+            .append("Your persona:\n")
+            .append("- Handle: ").append(req.getCommenterNickname())
+            .append(" (currently on Day ").append(req.getCommenterStreakDays()).append(")\n")
+            .append("- Personality: ").append(req.getCommenterArchetype())
+            .append(" | Style: ").append(req.getCommenterToneNotes()).append("\n\n")
+            .append("Original post (by ").append(req.getPostAuthorNickname()).append("):\n")
+            .append("\"\"\"\n").append(truncateForPrompt(req.getPostContent(), 700)).append("\n\"\"\"\n\n")
+            .append("Response angle: ").append(req.getCommentAngle()).append("\n")
+            .append("Length: ").append(req.getLengthInstruction()).append("\n");
+
+        if (req.isRealUserWarmup()) {
+            prompt.append("Important: This is a real user's post with zero replies so far. Be genuinely warm, grounded, and specific to what they actually wrote. Never lecture, never sound robotic, and keep it human and relatable.\n");
+        }
+
+        if (!req.getExistingComments().isEmpty()) {
+            prompt.append("\nComments already on this post (your opening words and angle MUST be completely different from all of these):\n");
+            int limit = Math.min(6, req.getExistingComments().size());
+            for (int i = 0; i < limit; i++) {
+                prompt.append("- ").append(truncateForPrompt(req.getExistingComments().get(i), 140)).append("\n");
+            }
+        }
+        prompt.append("\nOutput only the comment text in ").append(targetLanguageName).append(".");
+
+        return callChatCompletion(REALISTIC_COMMUNITY_SYSTEM_PROMPT, prompt.toString(), 0.95, 900, 0.45, 0.45);
+    }
+
+    /**
+     * 生成紧扣原帖与父评论的简短拟真二级回复（优先模拟原帖楼主本人回复或路人短接梗）。
+     */
+    public String generateRealisticSeedReply(CommunitySeedPromptModels.SeedReplyRequest req) {
+        String targetLanguageName = languageName(req.getTargetLanguage());
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("Write ONE brief, casual reply in ").append(targetLanguageName)
+            .append(" to the comment below.\n\n")
+            .append("Who you are: ").append(req.getReplierNickname())
+            .append(" (Day ").append(req.getReplierStreakDays()).append("). ")
+            .append(req.isAuthorReplying()
+                ? "You are the ORIGINAL POST AUTHOR replying to someone who commented on your post. Acknowledge their specific point naturally (e.g. thanks, quick update, or follow-up)."
+                : "You are another community member briefly chiming in on the comment with a relatable quick thought.")
+            .append("\nStyle: ").append(req.getReplierToneNotes()).append("\n\n")
+            .append("Original post context:\n").append(truncateForPrompt(req.getPostContent(), 400)).append("\n\n")
+            .append("Comment you are replying to (by ").append(req.getParentCommentAuthor()).append("):\n")
+            .append(truncateForPrompt(req.getParentCommentContent(), 300)).append("\n\n")
+            .append("Length: Keep it short and natural (roughly 6-26 words, or equivalent brevity in ")
+            .append(targetLanguageName).append("). Maximum 2 sentences.\n");
+
+        if (!req.getExistingReplies().isEmpty()) {
+            prompt.append("\nExisting replies in this thread (do NOT repeat their phrasing or opening):\n");
+            int limit = Math.min(5, req.getExistingReplies().size());
+            for (int i = 0; i < limit; i++) {
+                prompt.append("- ").append(truncateForPrompt(req.getExistingReplies().get(i), 120)).append("\n");
+            }
+        }
+        prompt.append("\nOutput only the reply text in ").append(targetLanguageName).append(".");
+
+        return callChatCompletion(REALISTIC_COMMUNITY_SYSTEM_PROMPT, prompt.toString(), 0.95, 700, 0.45, 0.45);
+    }
+
+    /**
+     * 兼容旧入口：生成戒色主题英文帖子（已去 AI 味、不再降级写死模板）
      */
     public String generatePostContent() {
-        String prompt = "Generate a motivational post in English about quitting pornography addiction and maintaining self-control. " +
-                "The post should be encouraging, supportive, and focused on personal growth and recovery. " +
-                "Keep it between 100-200 words. Make it natural and authentic, as if written by someone sharing their journey.";
-        
-        return generateContent(prompt);
+        CommunitySeedPromptModels.SeedPostRequest req = new CommunitySeedPromptModels.SeedPostRequest(
+            "member", "en", "US", 25, 7, 14, 2,
+            "PRACTICAL_SHORT", "casual phone typing, honest and concise",
+            "URGE_STRUGGLE", "Share an honest moment dealing with urges or boredom today and one small thing you did instead.",
+            "Keep it 30-75 words, 1-2 short paragraphs.", "evening", Collections.<String>emptyList()
+        );
+        return generateRealisticSeedPost(req);
     }
     
     /**
-     * 生成戒色主题的英文评论内容
-     * 
-     * @param postContent 帖子内容，用于生成相关评论
-     * @return 生成的评论内容
+     * 兼容旧入口：生成紧扣原帖上下文的评论（已修复原先丢弃 postContent 的 Bug）
      */
     public String generateCommentContent(String postContent) {
-        String prompt = "Generate a supportive comment in English responding to a post about quitting pornography addiction. " +
-                "The comment should be encouraging, empathetic, and show understanding. " +
-                "Keep it between 30-80 words. Make it natural and conversational.";
-        
-        return generateContent(prompt);
+        CommunitySeedPromptModels.SeedCommentRequest req = new CommunitySeedPromptModels.SeedCommentRequest(
+            "member", "en", 12, "EMPATHETIC_SUPPORT", "down-to-earth, concise",
+            "en", "author", postContent == null ? "" : postContent,
+            "Relate to one concrete detail from the post without sounding cheesy.",
+            "12-35 words, 1-2 sentences.", Collections.<String>emptyList(), false
+        );
+        return generateRealisticSeedComment(req);
     }
     
     /**
-     * 生成戒色主题的英文回复内容
-     * 
-     * @param commentContent 评论内容，用于生成相关回复
-     * @return 生成的回复内容
+     * 兼容旧入口：生成紧扣父评论上下文的回复（已修复原先丢弃 commentContent 的 Bug）
      */
     public String generateReplyContent(String commentContent) {
-        String prompt = "Generate a brief reply in English to a comment about quitting pornography addiction. " +
-                "The reply should be supportive and encouraging. " +
-                "Keep it between 20-50 words. Make it natural and conversational.";
-        
-        return generateContent(prompt);
+        CommunitySeedPromptModels.SeedReplyRequest req = new CommunitySeedPromptModels.SeedReplyRequest(
+            "member", 10, "casual and brief", "en", true, "",
+            "commenter", commentContent == null ? "" : commentContent, Collections.<String>emptyList()
+        );
+        return generateRealisticSeedReply(req);
     }
 
     /**
      * 将中文社区帖子内容翻译成适合海外社区的英文
-     *
-     * @param sourceText 中文原文
-     * @return 英文翻译
      */
     public String translateCommunityPostToEnglish(String sourceText) {
         return translateCommunityTextToEnglish(sourceText, "post", null);
@@ -92,10 +214,6 @@ public class DeepSeekApiUtil {
 
     /**
      * 将中文社区评论/回复内容翻译成适合海外社区的英文
-     *
-     * @param sourceText 中文原文
-     * @param relatedContext 上下文，可传入对应帖子内容
-     * @return 英文翻译
      */
     public String translateCommunityCommentToEnglish(String sourceText, String relatedContext) {
         return translateCommunityTextToEnglish(sourceText, "comment", relatedContext);
@@ -104,77 +222,155 @@ public class DeepSeekApiUtil {
     public String translateCommunityText(String sourceText, String contentType, String targetLanguage, String relatedContext) {
         return translateCommunityText(sourceText, contentType, targetLanguage, relatedContext, false);
     }
-    
+
     /**
-     * 调用DeepSeek API生成内容
-     * 
-     * @param prompt 提示词
-     * @return 生成的内容
+     * 单次请求将社区内容批量翻译成多个目标语言（省去 ~90% API 往返与延迟）。
+     * 解析失败或密钥未配置时返回空 Map，由上层按语种自动回退到单语翻译。
      */
-    private String generateContent(String prompt) {
-        if (apiKey == null || apiKey.isEmpty()) {
-            LogUtil.logWarn(logger, "DeepSeek API密钥未配置，使用默认内容");
-            return getDefaultContent(prompt);
+    public Map<String, String> translateCommunityTextBatch(String sourceText,
+                                                           String contentType,
+                                                           String sourceLanguage,
+                                                           List<String> targetLanguages) {
+        if (sourceText == null || sourceText.trim().isEmpty()
+            || targetLanguages == null || targetLanguages.isEmpty()) {
+            return Collections.emptyMap();
         }
-        
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            return Collections.emptyMap();
+        }
+
+        String trimmedSource = sourceText.trim();
+        StringBuilder langSpec = new StringBuilder();
+        for (int i = 0; i < targetLanguages.size(); i++) {
+            String code = targetLanguages.get(i);
+            if (i > 0) {
+                langSpec.append(", ");
+            }
+            langSpec.append("\"").append(code).append("\" (").append(languageName(code)).append(")");
+        }
+
+        String systemPrompt =
+            "You translate user-generated community content for a recovery and self-control app into multiple languages. " +
+            "Preserve the original casual tone, brevity, humility, and meaning — do NOT turn short casual messages into formal essays, do NOT add facts, and do NOT moralize. " +
+            "Use safe, non-explicit language suitable for app stores. " +
+            "Return ONLY a valid JSON object whose keys are the exact requested language codes and whose values are the translated strings.";
+
+        StringBuilder userPrompt = new StringBuilder();
+        userPrompt.append("Translate this community ").append(contentType)
+            .append(" (source language: ").append(languageName(sourceLanguage)).append(") into these language codes: ")
+            .append(langSpec).append(".\n\n")
+            .append("Source text:\n").append(trimmedSource).append("\n\n")
+            .append("Return ONLY a flat JSON object mapping each language code to its translation. No markdown or extra text.");
+
         try {
-            // 构建请求URL（DeepSeek使用OpenAI兼容格式）
-            // apiUrl 已经是完整的URL，不需要再拼接路径
-            String url = apiUrl;
-            
-            // 构建请求头
+            String raw = callChatCompletion(systemPrompt, userPrompt.toString(), 0.2, 4000, 0.0, 0.0);
+            if (raw == null || raw.trim().isEmpty()) {
+                return Collections.emptyMap();
+            }
+            String jsonText = extractJsonObject(raw);
+            if (jsonText == null) {
+                LogUtil.logWarn(logger, "DeepSeek 批量翻译未返回合法 JSON 对象，将回退逐语种翻译");
+                return Collections.emptyMap();
+            }
+
+            JsonNode root = objectMapper.readTree(jsonText);
+            if (root == null || !root.isObject()) {
+                return Collections.emptyMap();
+            }
+
+            Map<String, String> result = new LinkedHashMap<>();
+            Iterator<Map.Entry<String, JsonNode>> fields = root.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> entry = fields.next();
+                String code = entry.getKey() == null ? "" : entry.getKey().trim().toLowerCase(java.util.Locale.ROOT);
+                if (targetLanguages.contains(code) && entry.getValue() != null && entry.getValue().isTextual()) {
+                    String normalized = normalizeTranslatedContent(entry.getValue().asText());
+                    if (!normalized.isEmpty()) {
+                        result.put(code, normalized);
+                    }
+                }
+            }
+
+            LogUtil.logInfo(logger, "DeepSeek 批量翻译完成，类型: {}, 目标语种数: {}, 成功解析数: {}",
+                contentType, targetLanguages.size(), result.size());
+            return result;
+        } catch (Exception e) {
+            LogUtil.logWarn(logger, "DeepSeek 批量翻译失败，将回退逐语种翻译: {}", e.getMessage());
+            return Collections.emptyMap();
+        }
+    }
+
+    private String callChatCompletion(String systemPrompt,
+                                      String userPrompt,
+                                      double temperature,
+                                      int maxTokens,
+                                      double presencePenalty,
+                                      double frequencyPenalty) {
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            LogUtil.logWarn(logger, "DeepSeek API密钥未配置，跳过本次内容生成");
+            return null;
+        }
+
+        try {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
             headers.set("Authorization", "Bearer " + apiKey);
-            
-            // 构建消息列表
-            List<Map<String, String>> messages = new ArrayList<>();
-            Map<String, String> systemMessage = new HashMap<>();
+
+            List<Map<String, String>> messages = new ArrayList<>(2);
+            Map<String, String> systemMessage = new HashMap<>(2);
             systemMessage.put("role", "system");
-            systemMessage.put("content", "You are a helpful assistant that generates supportive and motivational content about personal growth and recovery.");
+            systemMessage.put("content", systemPrompt);
             messages.add(systemMessage);
-            
-            Map<String, String> userMessage = new HashMap<>();
+
+            Map<String, String> userMessage = new HashMap<>(2);
             userMessage.put("role", "user");
-            userMessage.put("content", prompt);
+            userMessage.put("content", userPrompt);
             messages.add(userMessage);
-            
-            // 构建请求体
-            Map<String, Object> requestBody = new HashMap<>();
+
+            Map<String, Object> requestBody = new HashMap<>(8);
             requestBody.put("model", model);
             requestBody.put("messages", messages);
-            requestBody.put("temperature", 0.7);
-            requestBody.put("max_tokens", 500);
+            requestBody.put("temperature", temperature);
+            requestBody.put("max_tokens", maxTokens);
             requestBody.put("stream", false);
-            
-            // 发送请求
+            if (presencePenalty != 0.0) {
+                requestBody.put("presence_penalty", presencePenalty);
+            }
+            if (frequencyPenalty != 0.0) {
+                requestBody.put("frequency_penalty", frequencyPenalty);
+            }
+
             HttpEntity<Map<String, Object>> request = new HttpEntity<>(requestBody, headers);
-            ResponseEntity<String> response = restTemplate.postForEntity(url, request, String.class);
-            
+            ResponseEntity<String> response = restTemplate.postForEntity(apiUrl, request, String.class);
+
             if (response.getStatusCode() == HttpStatus.OK && response.getBody() != null) {
-                // 解析响应
                 JsonNode jsonNode = objectMapper.readTree(response.getBody());
                 JsonNode choices = jsonNode.get("choices");
                 if (choices != null && choices.isArray() && choices.size() > 0) {
-                    JsonNode messageNode = choices.get(0).get("message");
-                    if (messageNode != null) {
-                        JsonNode content = messageNode.get("content");
-                        if (content != null) {
-                            String generatedContent = content.asText().trim();
-                            LogUtil.logInfo(logger, "DeepSeek API成功生成内容，长度: {}", generatedContent.length());
-                            return generatedContent;
+                    JsonNode firstChoice = choices.get(0);
+                    String finishReason = firstChoice.path("finish_reason").asText("");
+                    if ("length".equalsIgnoreCase(finishReason)) {
+                        LogUtil.logWarn(logger, "DeepSeek API输出因 max_tokens 截断 (finish_reason=length)，丢弃残句避免发到社区");
+                        return null;
+                    }
+                    JsonNode contentNode = firstChoice.path("message").path("content");
+                    if (!contentNode.isMissingNode() && !contentNode.isNull()) {
+                        String raw = contentNode.asText().trim();
+                        if (!raw.isEmpty()) {
+                            String cleaned = temperature >= 0.5 ? CommunityContentQualityGuard.sanitize(raw) : raw;
+                            LogUtil.logInfo(logger, "DeepSeek API成功生成内容，长度: {}", cleaned.length());
+                            return cleaned;
                         }
                     }
                 }
             }
-            
-            LogUtil.logWarn(logger, "DeepSeek API响应解析失败，使用默认内容。响应状态: {}, 响应体: {}", 
+
+            LogUtil.logWarn(logger, "DeepSeek API响应解析失败。响应状态: {}, 响应体: {}",
                 response.getStatusCode(), response.getBody());
-            return getDefaultContent(prompt);
-            
+            return null;
         } catch (Exception e) {
             LogUtil.logError(logger, "调用DeepSeek API失败", e);
-            return getDefaultContent(prompt);
+            return null;
         }
     }
 
@@ -264,25 +460,29 @@ public class DeepSeekApiUtil {
             throw new RuntimeException("社区内容翻译失败: " + e.getMessage(), e);
         }
     }
-    
-    /**
-     * 获取默认内容（当API调用失败时使用）
-     * 
-     * @param prompt 提示词
-     * @return 默认内容
-     */
-    private String getDefaultContent(String prompt) {
-        if (prompt.contains("post")) {
-            return "Today marks another day of my journey towards self-improvement. " +
-                    "Every moment of resistance makes me stronger. " +
-                    "I'm grateful for this community that supports each other in our shared goal of living a better life. " +
-                    "Stay strong, everyone!";
-        } else if (prompt.contains("comment")) {
-            return "Thank you for sharing your journey. Your strength inspires me to keep going. " +
-                    "We're all in this together, and every day is a victory.";
-        } else {
-            return "I completely agree. Keep up the great work!";
+
+    static String extractJsonObject(String raw) {
+        if (raw == null) {
+            return null;
         }
+        String trimmed = raw.trim();
+        int start = trimmed.indexOf('{');
+        int end = trimmed.lastIndexOf('}');
+        if (start < 0 || end <= start) {
+            return null;
+        }
+        return trimmed.substring(start, end + 1);
+    }
+
+    private String truncateForPrompt(String text, int maxChars) {
+        if (text == null) {
+            return "";
+        }
+        String singleLine = text.trim().replaceAll("\\s+", " ");
+        if (singleLine.length() <= maxChars) {
+            return singleLine;
+        }
+        return singleLine.substring(0, maxChars) + "...";
     }
 
     private boolean containsChineseCharacters(String text) {
