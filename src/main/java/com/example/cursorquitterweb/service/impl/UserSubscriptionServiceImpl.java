@@ -38,6 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * RevenueCat 订阅 Webhook 幂等落库、单用户查询及历史存量同步服务实现。
@@ -50,6 +51,12 @@ public class UserSubscriptionServiceImpl implements UserSubscriptionService {
 
     private static final int MAX_RAW_PAYLOAD_LENGTH = 16000;
     private static final int MAX_BATCH_SYNC_SIZE = 100;
+    private static final long CLIENT_SYNC_COOLDOWN_MS = 15_000L;
+    private static final long CLIENT_SYNC_NONE_COOLDOWN_MS = 3_000L;
+    private static final int MAX_COOLDOWN_CACHE_SIZE = 4096;
+
+    private static final String SELECT_USER_EXISTS_SQL =
+        "SELECT 1 FROM users WHERE id = ? LIMIT 1";
 
     private static final String INSERT_EVENT_SQL =
         "INSERT OR IGNORE INTO revenuecat_webhook_events (" +
@@ -103,6 +110,16 @@ public class UserSubscriptionServiceImpl implements UserSubscriptionService {
         "last_event_id = ?, last_event_type = 'TRANSFER', last_event_at = ?, last_event_timestamp_ms = ?, updated_at = ? " +
         "WHERE user_id = ?";
 
+    private static final String MARK_ANONYMOUS_ALIAS_MERGED_BY_ID_SQL =
+        "UPDATE user_subscriptions SET status = 'transferred', is_active = 0, will_renew = 0, " +
+        "last_event_id = ?, last_event_type = 'ALIAS_SYNC', last_event_at = ?, last_event_timestamp_ms = ?, updated_at = ? " +
+        "WHERE user_id = ? AND is_active = 1";
+
+    private static final String MARK_ANONYMOUS_ALIAS_MERGED_BY_TX_SQL =
+        "UPDATE user_subscriptions SET status = 'transferred', is_active = 0, will_renew = 0, " +
+        "last_event_id = ?, last_event_type = 'ALIAS_SYNC', last_event_at = ?, last_event_timestamp_ms = ?, updated_at = ? " +
+        "WHERE user_id LIKE '$RCAnonymousID:%' AND original_transaction_id = ? AND is_active = 1";
+
     @Autowired
     private CloudflareD1Util d1Util;
 
@@ -113,6 +130,7 @@ public class UserSubscriptionServiceImpl implements UserSubscriptionService {
     private RestTemplate restTemplate;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ConcurrentHashMap<String, Long> clientSyncNextAllowedAtMs = new ConcurrentHashMap<>();
 
     protected long currentTimeMillis() {
         return System.currentTimeMillis();
@@ -648,6 +666,29 @@ public class UserSubscriptionServiceImpl implements UserSubscriptionService {
             }
         }
 
+        // 若该订阅最初通过匿名 $RCAnonymousID 下单（Webhook 已落过地区/币种/金额），
+        // RevenueCat v1 Subscriber API 不返回财务字段，合并到正式 userId 前先从旧匿名行继承财务元数据。
+        String inheritedCountryCode = null;
+        String inheritedCurrency = null;
+        Double inheritedPriceUsd = null;
+        Double inheritedPriceLocal = null;
+        String effectiveOriginalTxId = originalTxId;
+        if (!trimmedUserId.startsWith("$RCAnonymousID:")
+            && originalAppUserId != null
+            && originalAppUserId.startsWith("$RCAnonymousID:")
+            && !originalAppUserId.equals(trimmedUserId)) {
+            Map<String, Object> anonRow = d1Util.queryOne(SELECT_SUBSCRIPTION_BY_USER_SQL, originalAppUserId);
+            if (anonRow != null && !anonRow.isEmpty()) {
+                inheritedCountryCode = EntityMapper.getString(anonRow, "country_code");
+                inheritedCurrency = EntityMapper.getString(anonRow, "currency");
+                inheritedPriceUsd = toDoubleObject(anonRow.get("price_usd"));
+                inheritedPriceLocal = toDoubleObject(anonRow.get("price_in_purchased_currency"));
+                if (effectiveOriginalTxId == null || effectiveOriginalTxId.trim().isEmpty()) {
+                    effectiveOriginalTxId = EntityMapper.getString(anonRow, "original_transaction_id");
+                }
+            }
+        }
+
         String syncEventId = "api_sync:" + trimmedUserId + ":" + nowMs;
         d1Util.execute(
             UPSERT_SUBSCRIPTION_SQL,
@@ -664,13 +705,13 @@ public class UserSubscriptionServiceImpl implements UserSubscriptionService {
             periodType,
             purchasedAt,
             expiresAt,
-            null,
-            null,
-            null,
-            null,
+            inheritedCountryCode,
+            inheritedCurrency,
+            inheritedPriceUsd,
+            inheritedPriceLocal,
             refundedAt != null ? "CUSTOMER_SUPPORT" : (unsubscribeDetectedAt != null ? "UNSUBSCRIBE" : null),
             !unexpired ? "EXPIRED" : null,
-            originalTxId,
+            effectiveOriginalTxId,
             syncEventId,
             "API_SYNC",
             nowIso,
@@ -678,6 +719,46 @@ public class UserSubscriptionServiceImpl implements UserSubscriptionService {
             nowIso,
             nowIso
         );
+
+        // 匿名下单后调用 Purchases.logIn(userId) 触发静默 Alias 合并时，RevenueCat 不会下发 TRANSFER Webhook；
+        // 主动同步写入正式 userId 后，顺手把对应的旧 $RCAnonymousID 活跃行标记为 transferred，防止汇总统计重复计数。
+        if (!trimmedUserId.startsWith("$RCAnonymousID:")) {
+            if (originalAppUserId != null
+                && originalAppUserId.startsWith("$RCAnonymousID:")
+                && !originalAppUserId.equals(trimmedUserId)) {
+                d1Util.execute(
+                    MARK_ANONYMOUS_ALIAS_MERGED_BY_ID_SQL,
+                    syncEventId,
+                    nowIso,
+                    nowMs,
+                    nowIso,
+                    originalAppUserId
+                );
+            }
+            if (effectiveOriginalTxId != null && !effectiveOriginalTxId.trim().isEmpty()) {
+                String txTrimmed = effectiveOriginalTxId.trim();
+                d1Util.execute(
+                    MARK_ANONYMOUS_ALIAS_MERGED_BY_TX_SQL,
+                    syncEventId,
+                    nowIso,
+                    nowMs,
+                    nowIso,
+                    txTrimmed
+                );
+                // Google Play 续费订单号形如 GPA.xxx..0，同步剥离续费后缀再兜底清理初始匿名订单行
+                int dotDotIdx = txTrimmed.indexOf("..");
+                if (dotDotIdx > 0) {
+                    d1Util.execute(
+                        MARK_ANONYMOUS_ALIAS_MERGED_BY_TX_SQL,
+                        syncEventId,
+                        nowIso,
+                        nowMs,
+                        nowIso,
+                        txTrimmed.substring(0, dotDotIdx)
+                    );
+                }
+            }
+        }
 
         UserSubscriptionDto dto = new UserSubscriptionDto();
         dto.setUserId(trimmedUserId);
@@ -694,11 +775,51 @@ public class UserSubscriptionServiceImpl implements UserSubscriptionService {
         dto.setPeriodType(periodType);
         dto.setPurchasedAt(purchasedAt);
         dto.setExpiresAt(expiresAt);
-        dto.setOriginalTransactionId(originalTxId);
+        dto.setCountryCode(inheritedCountryCode);
+        dto.setCurrency(inheritedCurrency);
+        dto.setPriceUsd(inheritedPriceUsd);
+        dto.setPriceInPurchasedCurrency(inheritedPriceLocal);
+        dto.setOriginalTransactionId(effectiveOriginalTxId);
         dto.setLastEventId(syncEventId);
         dto.setLastEventType("API_SYNC");
         dto.setLastEventAt(nowIso);
         dto.setUpdatedAt(nowIso);
+        return dto;
+    }
+
+    @Override
+    public UserSubscriptionDto syncUserAfterClientLogin(String userId) {
+        if (userId == null || userId.trim().isEmpty()) {
+            throw new IllegalArgumentException("userId 不能为空");
+        }
+        String trimmedUserId = userId.trim().toLowerCase(Locale.ROOT);
+        if (!isValidUuid(trimmedUserId)) {
+            throw new IllegalArgumentException("userId 格式无效");
+        }
+        Map<String, Object> userRow = d1Util.queryOne(SELECT_USER_EXISTS_SQL, trimmedUserId);
+        if (userRow == null || userRow.isEmpty()) {
+            throw new IllegalArgumentException("用户不存在");
+        }
+
+        long nowMs = currentTimeMillis();
+        Long nextAllowedMs = clientSyncNextAllowedAtMs.get(trimmedUserId);
+        if (nextAllowedMs != null && nowMs < nextAllowedMs.longValue()) {
+            return getUserSubscription(trimmedUserId)
+                .orElseGet(() -> UserSubscriptionDto.none(trimmedUserId));
+        }
+
+        // 先执行同步，成功后再按结果写入差异化冷却：
+        // - 命中有效/历史订阅：15 秒防抖；
+        // - 暂未查到订阅（可能 RevenueCat Alias 刚提交存在毫秒级传播延迟）：仅 3 秒短防抖，方便客户端快速重试；
+        // - 网络/5xx 异常：不写冷却，允许立即重试。
+        UserSubscriptionDto dto = syncUserFromRevenueCatApi(trimmedUserId);
+        if (clientSyncNextAllowedAtMs.size() >= MAX_COOLDOWN_CACHE_SIZE) {
+            clientSyncNextAllowedAtMs.clear();
+        }
+        long cooldownMs = (dto != null && !"none".equalsIgnoreCase(dto.getStatus()))
+            ? CLIENT_SYNC_COOLDOWN_MS
+            : CLIENT_SYNC_NONE_COOLDOWN_MS;
+        clientSyncNextAllowedAtMs.put(trimmedUserId, nowMs + cooldownMs);
         return dto;
     }
 

@@ -85,6 +85,28 @@ public class RevenueCatSubscriptionController {
     }
 
     /**
+     * 客户端登录/匿名转正合并后的轻量订阅同步入口：
+     * 校验 userId 为已存在 UUID 并内置防抖，消除匿名 Alias 合并后 Webhook 未触发导致的后端 7 天状态滞后。
+     */
+    @PostMapping("/api/users/{userId}/subscription/sync")
+    public ResponseEntity<ApiResponse<UserSubscriptionDto>> syncUserSubscriptionAfterLogin(
+        @PathVariable String userId
+    ) {
+        try {
+            UserSubscriptionDto dto = userSubscriptionService.syncUserAfterClientLogin(userId);
+            return ResponseEntity.ok(ApiResponse.success("同步用户订阅成功", dto));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(ApiResponse.error(e.getMessage()));
+        } catch (Exception e) {
+            logger.error("客户端登录后同步用户订阅失败，userId={}", userId, e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(ApiResponse.error("同步用户订阅失败: " + e.getMessage()));
+        }
+    }
+
+    /**
      * 查询订阅状态汇总（需携带与 Webhook 一致的 Authorization 令牌）。
      */
     @GetMapping("/api/subscriptions/summary")

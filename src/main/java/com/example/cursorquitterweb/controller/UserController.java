@@ -69,21 +69,40 @@ public class UserController {
      * 返回一个包含所有基础字段信息的用户对象
      */
     @PostMapping("/init")
-    public ApiResponse<User> initUser(@RequestBody InitUserRequest request) {
-        logger.info("初始化用户信息，昵称: {}, 年龄: {}, 性别: {}", 
-                    request.getNickname(), request.getAge(), request.getGender());
-        
+    public ApiResponse<User> initUser(@RequestBody(required = false) InitUserRequest request) {
+        String reqNickname = request != null ? request.getNickname() : null;
+        Integer reqAge = request != null ? request.getAge() : null;
+        Short reqGender = request != null ? request.getGender() : null;
+        String reqLanguage = request != null ? request.getLanguage() : null;
+        String reqCountryCode = request != null ? request.getCountryCode() : null;
+        String reqEmojiCountry = request != null ? request.getEmojiCountry() : null;
+
+        logger.info("初始化用户信息，昵称: {}, 年龄: {}, 性别: {}, 语言: {}",
+                    reqNickname, reqAge, reqGender, reqLanguage);
+
         // 生成1到30之间的随机数字
         int randomNumber = (int) (Math.random() * 30) + 1;
         String avatarUrl = "https://image.kejiapi.cn/image/xiaohongshu/" + randomNumber + ".jpg";
-        
+
         User user = User.initUser();
-        user.setNickname(request.getNickname());
-        user.setAge(request.getAge());
-        user.setGender(request.getGender());
-        applyCountryInfo(user, request.getCountryCode(), request.getEmojiCountry());
+        if (reqNickname != null && !reqNickname.trim().isEmpty()) {
+            user.setNickname(reqNickname.trim());
+        } else {
+            user.setNickname("Explorer");
+        }
+        if (reqAge != null) {
+            user.setAge(reqAge);
+        }
+        if (reqGender != null) {
+            user.setGender(reqGender);
+        }
+        if (reqLanguage != null && !reqLanguage.trim().isEmpty()) {
+            user.setLanguage(reqLanguage.trim());
+        }
+        applyCountryInfo(user, reqCountryCode, reqEmojiCountry);
         user.setAvatarUrl(avatarUrl);
         user.setRestartCount(0);
+        user.setLastLoginTime(OffsetDateTime.now());
         User savedUser = userService.save(user);
         
         // 用户数据初始化完成后，创建一条康复记录
@@ -656,6 +675,7 @@ public class UserController {
         private Short gender;
         private String countryCode;
         private String emojiCountry;
+        private String language;
         
         // Getters and Setters
         public String getNickname() {
@@ -696,6 +716,14 @@ public class UserController {
 
         public void setEmojiCountry(String emojiCountry) {
             this.emojiCountry = emojiCountry;
+        }
+
+        public String getLanguage() {
+            return language;
+        }
+
+        public void setLanguage(String language) {
+            this.language = language;
         }
     }
     

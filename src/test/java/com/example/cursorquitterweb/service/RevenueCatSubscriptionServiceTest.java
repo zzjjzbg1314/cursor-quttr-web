@@ -16,8 +16,17 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestTemplate;
+
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.lang.reflect.Field;
 import java.time.Instant;
@@ -76,6 +85,7 @@ class RevenueCatSubscriptionServiceTest {
     static class InMemorySubscriptionD1Util extends CloudflareD1Util {
         final Set<String> seenEventIds = new HashSet<>();
         final Map<String, Map<String, Object>> subscriptions = new HashMap<>();
+        final Set<String> existingUsers = new HashSet<>();
         int totalDbCalls = 0;
 
         @Override
@@ -121,14 +131,35 @@ class RevenueCatSubscriptionServiceTest {
                 return 1;
             }
             if (sql.contains("SET status = 'transferred'")) {
+                if (sql.contains("original_transaction_id = ?")) {
+                    String txId = (String) params[4];
+                    int updated = 0;
+                    for (Map.Entry<String, Map<String, Object>> entry : subscriptions.entrySet()) {
+                        Map<String, Object> row = entry.getValue();
+                        if (entry.getKey().startsWith("$RCAnonymousID:")
+                            && txId.equals(row.get("original_transaction_id"))
+                            && Integer.valueOf(1).equals(row.get("is_active"))) {
+                            row.put("status", "transferred");
+                            row.put("is_active", 0);
+                            row.put("will_renew", 0);
+                            row.put("last_event_id", params[0]);
+                            row.put("last_event_type", "ALIAS_SYNC");
+                            row.put("last_event_at", params[1]);
+                            row.put("last_event_timestamp_ms", params[2]);
+                            row.put("updated_at", params[3]);
+                            updated++;
+                        }
+                    }
+                    return updated;
+                }
                 String userId = (String) params[4];
                 Map<String, Object> row = subscriptions.get(userId);
-                if (row != null) {
+                if (row != null && (!sql.contains("AND is_active = 1") || Integer.valueOf(1).equals(row.get("is_active")))) {
                     row.put("status", "transferred");
                     row.put("is_active", 0);
                     row.put("will_renew", 0);
                     row.put("last_event_id", params[0]);
-                    row.put("last_event_type", "TRANSFER");
+                    row.put("last_event_type", sql.contains("'ALIAS_SYNC'") ? "ALIAS_SYNC" : "TRANSFER");
                     row.put("last_event_at", params[1]);
                     row.put("last_event_timestamp_ms", params[2]);
                     row.put("updated_at", params[3]);
@@ -142,6 +173,15 @@ class RevenueCatSubscriptionServiceTest {
         @Override
         public Map<String, Object> queryOne(String sql, Object... params) {
             totalDbCalls++;
+            if (sql.contains("FROM users WHERE id = ?")) {
+                String uid = (String) params[0];
+                if (existingUsers.contains(uid)) {
+                    Map<String, Object> row = new HashMap<>();
+                    row.put("1", 1);
+                    return row;
+                }
+                return null;
+            }
             if (sql.contains("FROM user_subscriptions WHERE user_id = ?")) {
                 Map<String, Object> row = subscriptions.get(params[0]);
                 return row != null ? new HashMap<>(row) : null;
@@ -482,5 +522,84 @@ class RevenueCatSubscriptionServiceTest {
         ResponseEntity<ApiResponse<RevenueCatWebhookResult>> unconfigured =
             controller.receiveRevenueCatWebhook("Bearer rc_secret_token_123", "{\"event\":{\"type\":\"TEST\"}}");
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, unconfigured.getStatusCode());
+    }
+
+    @Test
+    void clientPostLoginSyncMergesAnonymousRowInheritsFinancialsAndHandlesCooldownAndHttp() throws Exception {
+        String anonId = "$RCAnonymousID:anon_prepay_001";
+        d1Util.existingUsers.add(USER_UUID);
+
+        // 1. 匿名下单先通过 Webhook 落库到 $RCAnonymousID（含地区/币种/美元价格财务字段）
+        String anonBuy =
+            "{\"event\":{\"id\":\"evt_anon_prepay\",\"type\":\"INITIAL_PURCHASE\",\"app_user_id\":\"" + anonId + "\"," +
+            "\"product_id\":\"pro_year\",\"period_type\":\"TRIAL\",\"expiration_at_ms\":" + FUTURE_EXP_MS + "," +
+            "\"country_code\":\"US\",\"currency\":\"USD\",\"price\":4.99,\"price_in_purchased_currency\":4.99," +
+            "\"original_transaction_id\":\"GPA.PREPAY.001\",\"store\":\"PLAY_STORE\",\"environment\":\"PRODUCTION\"," +
+            "\"event_timestamp_ms\":" + FIXED_NOW_MS + "}}";
+        assertEquals("processed", service.handleRevenueCatWebhook(anonBuy).getAction());
+        assertTrue(service.getUserSubscription(anonId).get().isActive());
+        assertFalse(service.getUserSubscription(USER_UUID).isPresent());
+
+        // 2. 首次调用遇到 RevenueCat 502 异常：不应写冷却期，紧接着重试必须立即放行！
+        String apiJson =
+            "{\"subscriber\":{" +
+            "\"original_app_user_id\":\"" + anonId + "\"," +
+            "\"entitlements\":{\"pro\":{\"product_identifier\":\"pro_year\",\"purchase_date\":\"2026-12-02T10:00:00Z\",\"expires_date\":\"2026-12-09T10:00:00Z\"}}," +
+            "\"subscriptions\":{\"pro_year\":{\"period_type\":\"trial\",\"purchase_date\":\"2026-12-02T10:00:00Z\",\"expires_date\":\"2026-12-09T10:00:00Z\",\"store\":\"play_store\",\"is_sandbox\":false,\"store_transaction_id\":\"GPA.PREPAY.001..0\"}}" +
+            "}}";
+        when(restTemplate.exchange(
+            eq("https://api.revenuecat.com/v1/subscribers/" + USER_UUID),
+            eq(HttpMethod.GET),
+            any(HttpEntity.class),
+            eq(String.class)
+        ))
+            .thenThrow(HttpServerErrorException.create(HttpStatus.BAD_GATEWAY, "Bad Gateway", null, null, null))
+            .thenReturn(new ResponseEntity<>(apiJson, HttpStatus.OK));
+
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
+
+        // 首次 502 返回 500，且不写冷却
+        mockMvc.perform(post("/api/users/{userId}/subscription/sync", USER_UUID.toUpperCase()))
+            .andExpect(status().isInternalServerError())
+            .andExpect(jsonPath("$.success").value(false));
+
+        // 1 秒后用大写 UUID 重试 -> 正常命中 RevenueCat 并继承原匿名行的 US/USD/4.99 财务字段！
+        service.setNowMs(FIXED_NOW_MS + 1000L);
+        mockMvc.perform(post("/api/users/{userId}/subscription/sync", USER_UUID.toUpperCase()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.status").value("trial"))
+            .andExpect(jsonPath("$.data.currentlyActive").value(true))
+            .andExpect(jsonPath("$.data.countryCode").value("US"))
+            .andExpect(jsonPath("$.data.currency").value("USD"))
+            .andExpect(jsonPath("$.data.priceUsd").value(4.99));
+
+        // 旧匿名行被标为 transferred / is_active=0，汇总不重复计数
+        UserSubscriptionDto oldAnonRow = service.getUserSubscription(anonId).get();
+        assertEquals("transferred", oldAnonRow.getStatus());
+        assertFalse(oldAnonRow.isActive());
+        Map<String, Object> summary = service.getSubscriptionSummary("PRODUCTION");
+        assertEquals(1L, summary.get("currentlyValidCount"));
+        assertEquals(1L, summary.get("trialActive"));
+
+        // 3. 15 秒冷却期内再次同步直接返回 D1 快照，不重复打 RevenueCat API（仍维持 2 次调用）
+        service.setNowMs(FIXED_NOW_MS + 5000L);
+        mockMvc.perform(post("/api/users/{userId}/subscription/sync", USER_UUID))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.currentlyActive").value(true));
+        verify(restTemplate, times(2)).exchange(
+            eq("https://api.revenuecat.com/v1/subscribers/" + USER_UUID),
+            eq(HttpMethod.GET),
+            any(HttpEntity.class),
+            eq(String.class)
+        );
+
+        // 4. 非法 UUID 或不存在的用户通过真实 HTTP 返回 400
+        mockMvc.perform(post("/api/users/not-a-uuid/subscription/sync"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.success").value(false));
+        mockMvc.perform(post("/api/users/11111111-2222-3333-4444-555566667777/subscription/sync"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.success").value(false));
     }
 }

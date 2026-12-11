@@ -43,6 +43,12 @@ public interface UserSubscriptionService {
     UserSubscriptionDto syncUserFromRevenueCatApi(String userId);
 
     /**
+     * 客户端在匿名购买并执行 Purchases.logIn(userId) 后主动触发的轻量同步：
+     * 校验 userId 为有效已存在用户、做短时防抖，并将订阅快照从匿名 ID 及时对齐到正式 userId。
+     */
+    UserSubscriptionDto syncUserAfterClientLogin(String userId);
+
+    /**
      * 批量同步多个用户的历史存量订阅状态（单批最多 100 人）。
      */
     Map<String, Object> syncUsersBatchFromRevenueCatApi(List<String> userIds);
