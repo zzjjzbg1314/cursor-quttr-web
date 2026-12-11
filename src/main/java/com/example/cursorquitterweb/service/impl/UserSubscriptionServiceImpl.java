@@ -523,6 +523,7 @@ public class UserSubscriptionServiceImpl implements UserSubscriptionService {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+        headers.set("Accept-Encoding", "gzip, deflate");
         headers.set("Authorization", "Bearer " + apiKey.trim());
         HttpEntity<Void> entity = new HttpEntity<>(headers);
 
@@ -544,6 +545,14 @@ public class UserSubscriptionServiceImpl implements UserSubscriptionService {
         try {
             root = objectMapper.readTree(response.getBody());
         } catch (Exception e) {
+            logger.error(
+                "解析 RevenueCat Subscriber 响应失败: userId={}, contentEncoding={}, contentType={}, bodyLen={}",
+                trimmedUserId,
+                response.getHeaders().getFirst(HttpHeaders.CONTENT_ENCODING),
+                response.getHeaders().getContentType(),
+                response.getBody().length(),
+                e
+            );
             throw new RuntimeException("解析 RevenueCat Subscriber 响应失败", e);
         }
 

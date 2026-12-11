@@ -737,8 +737,8 @@ public class CloudflareD1Util {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBearerAuth(d1Config.getApiToken());
-        // 优化：添加压缩支持（已在 RestTemplate 拦截器中添加，这里作为备用）
-        headers.add("Accept-Encoding", "gzip, deflate, br");
+        // 仅声明 HttpClient 原生可自动解压的编码，避免声明 br 导致压缩二进制流解析失败
+        headers.set("Accept-Encoding", "gzip, deflate");
         return headers;
     }
 }

@@ -104,11 +104,12 @@ public class WebConfig implements WebMvcConfigurer {
         
         RestTemplate restTemplate = new RestTemplate(factory);
         
-        // 优化：添加 Accept-Encoding: gzip 头，启用响应压缩
-        // RestTemplate 会自动处理 gzip 解压（如果服务器支持）
+        // 优化：仅声明 Apache HttpClient 原生支持自动解压的 gzip / deflate；
+        // 严禁声明 br（Brotli），否则 Cloudflare/RevenueCat 返回 Brotli 压缩流会导致 Jackson 解析报 500。
         restTemplate.getInterceptors().add((request, body, execution) -> {
-            // 添加压缩支持
-            request.getHeaders().add("Accept-Encoding", "gzip, deflate, br");
+            if (!request.getHeaders().containsKey("Accept-Encoding")) {
+                request.getHeaders().set("Accept-Encoding", "gzip, deflate");
+            }
             return execution.execute(request, body);
         });
         

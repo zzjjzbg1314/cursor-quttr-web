@@ -1,7 +1,17 @@
 package com.example.cursorquitterweb.service;
 
 import com.example.cursorquitterweb.config.RevenueCatConfig;
+import com.example.cursorquitterweb.config.WebConfig;
 import com.example.cursorquitterweb.controller.RevenueCatSubscriptionController;
+import com.sun.net.httpserver.HttpServer;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
+import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
 import com.example.cursorquitterweb.dto.ApiResponse;
 import com.example.cursorquitterweb.dto.RevenueCatWebhookResult;
 import com.example.cursorquitterweb.dto.UserSubscriptionDto;
@@ -601,5 +611,58 @@ class RevenueCatSubscriptionServiceTest {
         mockMvc.perform(post("/api/users/11111111-2222-3333-4444-555566667777/subscription/sync"))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.success").value(false));
+    }
+
+    @Test
+    void webConfigRestTemplateNeverRequestsUnsupportedBrotliAndDecompressesRealGzipRevenueCatResponse() throws Exception {
+        WebConfig webConfig = new WebConfig();
+        PoolingHttpClientConnectionManager cm = webConfig.poolingHttpClientConnectionManager();
+        CloseableHttpClient httpClient = webConfig.httpClient(cm);
+        RestTemplate realRestTemplate = webConfig.restTemplate(httpClient);
+
+        AtomicReference<String> seenAcceptEncoding = new AtomicReference<>();
+        String payload =
+            "{\"subscriber\":{" +
+            "\"original_app_user_id\":\"" + USER_UUID + "\"," +
+            "\"entitlements\":{\"pro\":{\"product_identifier\":\"pro_year\",\"purchase_date\":\"2026-12-01T10:00:00Z\",\"expires_date\":\"2027-12-01T10:00:00Z\"}}," +
+            "\"subscriptions\":{\"pro_year\":{\"period_type\":\"normal\",\"purchase_date\":\"2026-12-01T10:00:00Z\",\"expires_date\":\"2027-12-01T10:00:00Z\",\"store\":\"play_store\",\"is_sandbox\":false,\"store_transaction_id\":\"GPA.GZIP.REAL.001\"}}" +
+            "}}";
+        ByteArrayOutputStream gzBuf = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(gzBuf)) {
+            gz.write(payload.getBytes(StandardCharsets.UTF_8));
+        }
+        byte[] gzipped = gzBuf.toByteArray();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/subscribers/", exchange -> {
+            seenAcceptEncoding.set(exchange.getRequestHeaders().getFirst("Accept-Encoding"));
+            exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+            exchange.getResponseHeaders().set("Content-Encoding", "gzip");
+            exchange.sendResponseHeaders(200, gzipped.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(gzipped);
+            }
+        });
+        server.start();
+        try {
+            d1Util.existingUsers.add(USER_UUID);
+            config.setApiBaseUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/v1");
+            injectField(UserSubscriptionServiceImpl.class, service, "restTemplate", realRestTemplate);
+
+            UserSubscriptionDto dto = service.syncUserFromRevenueCatApi(USER_UUID);
+            assertNotNull(dto);
+            assertTrue(dto.isCurrentlyActive());
+            assertEquals("active", dto.getStatus());
+            assertEquals("pro_year", dto.getProductId());
+
+            String acceptEncoding = seenAcceptEncoding.get();
+            assertNotNull(acceptEncoding);
+            assertTrue(acceptEncoding.toLowerCase().contains("gzip"), "Expected gzip in Accept-Encoding: " + acceptEncoding);
+            assertFalse(acceptEncoding.toLowerCase().contains("br"), "Apache HttpClient 4.5 cannot auto-decompress Brotli: " + acceptEncoding);
+        } finally {
+            server.stop(0);
+            httpClient.close();
+            cm.close();
+        }
     }
 }
