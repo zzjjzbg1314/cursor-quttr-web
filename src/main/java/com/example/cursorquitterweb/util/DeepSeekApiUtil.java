@@ -55,7 +55,7 @@ public class DeepSeekApiUtil {
     @Value("${deepseek.api.url:https://api.deepseek.com/chat/completions}")
     private String apiUrl;
     
-    @Value("${deepseek.api.model:deepseek-v4-flash}")
+    @Value("${deepseek.api.model:deepseek-flash}")
     private String model;
     
     private final RestTemplate restTemplate;
@@ -187,7 +187,8 @@ public class DeepSeekApiUtil {
         }
 
         prompt.append("\nOutput only Kiko's comment text in ").append(targetLanguageName).append(".");
-        return callChatCompletion(KIKO_MENTOR_SYSTEM_PROMPT, prompt.toString(), 0.90, 900, 0.50, 0.50);
+        // 使用轻度思考（reasoning_effort=low）兼顾细腻共情与极快响应，且给足 max_tokens 防止思考阶段截断正文
+        return callChatCompletion(KIKO_MENTOR_SYSTEM_PROMPT, prompt.toString(), 0.90, 1500, 0.50, 0.50, "low", false);
     }
 
     /**
@@ -317,7 +318,8 @@ public class DeepSeekApiUtil {
             .append("Return ONLY a flat JSON object mapping each language code to its translation. No markdown or extra text.");
 
         try {
-            String raw = callChatCompletion(systemPrompt, userPrompt.toString(), 0.2, 4000, 0.0, 0.0);
+            // 纯翻译任务关闭深度思考（thinking=disabled），速度更快且 JSON 输出更稳定
+            String raw = callChatCompletion(systemPrompt, userPrompt.toString(), 0.2, 4000, 0.0, 0.0, null, true);
             if (raw == null || raw.trim().isEmpty()) {
                 return Collections.emptyMap();
             }
@@ -360,6 +362,17 @@ public class DeepSeekApiUtil {
                                       int maxTokens,
                                       double presencePenalty,
                                       double frequencyPenalty) {
+        return callChatCompletion(systemPrompt, userPrompt, temperature, maxTokens, presencePenalty, frequencyPenalty, null, false);
+    }
+
+    private String callChatCompletion(String systemPrompt,
+                                      String userPrompt,
+                                      double temperature,
+                                      int maxTokens,
+                                      double presencePenalty,
+                                      double frequencyPenalty,
+                                      String reasoningEffort,
+                                      boolean disableThinking) {
         if (apiKey == null || apiKey.trim().isEmpty()) {
             LogUtil.logWarn(logger, "DeepSeek API密钥未配置，跳过本次内容生成");
             return null;
@@ -381,12 +394,17 @@ public class DeepSeekApiUtil {
             userMessage.put("content", userPrompt);
             messages.add(userMessage);
 
-            Map<String, Object> requestBody = new HashMap<>(8);
+            Map<String, Object> requestBody = new HashMap<>(10);
             requestBody.put("model", model);
             requestBody.put("messages", messages);
             requestBody.put("temperature", temperature);
             requestBody.put("max_tokens", maxTokens);
             requestBody.put("stream", false);
+            if (disableThinking) {
+                requestBody.put("thinking", Collections.singletonMap("type", "disabled"));
+            } else if (reasoningEffort != null && !reasoningEffort.trim().isEmpty()) {
+                requestBody.put("reasoning_effort", reasoningEffort.trim());
+            }
             if (presencePenalty != 0.0) {
                 requestBody.put("presence_penalty", presencePenalty);
             }
@@ -485,6 +503,7 @@ public class DeepSeekApiUtil {
             requestBody.put("messages", messages);
             requestBody.put("temperature", 0.2);
             requestBody.put("max_tokens", 900);
+            requestBody.put("thinking", Collections.singletonMap("type", "disabled"));
             requestBody.put("stream", false);
 
             HttpEntity<Map<String, Object>> request = new HttpEntity<>(requestBody, headers);
