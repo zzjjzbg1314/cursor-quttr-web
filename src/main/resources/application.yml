@@ -71,7 +71,7 @@ app:
     warmup-real-post-likes-enabled: ${APP_COMMUNITY_SEED_WARMUP_REAL_POST_LIKES:false}
     kiko-support-like-enabled: ${APP_COMMUNITY_SEED_KIKO_SUPPORT_LIKE:true}
     kiko-nickname: ${APP_COMMUNITY_SEED_KIKO_NICKNAME:Kiko}
-    kiko-avatar-url: ${APP_COMMUNITY_SEED_KIKO_AVATAR_URL:https://nofaponline.us/user/kiko_mentor_avatar.png}
+    kiko-avatar-url: ${APP_COMMUNITY_SEED_KIKO_AVATAR_URL:https://nofaponline.us/user/20261219012733_7cbc1543.png}
     warmup-min-age-minutes: ${APP_COMMUNITY_SEED_WARMUP_MIN_AGE_MIN:1}
     warmup-max-age-minutes: ${APP_COMMUNITY_SEED_WARMUP_MAX_AGE_MIN:240}
     warmup-max-per-scan: ${APP_COMMUNITY_SEED_WARMUP_MAX_PER_SCAN:5}

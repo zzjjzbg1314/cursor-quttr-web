@@ -23,7 +23,8 @@ public final class SeedPersonaCatalog {
     public static final UUID KIKO_MENTOR_USER_ID =
         UUID.nameUUIDFromBytes("quitter-official-kiko-mentor-v1".getBytes(StandardCharsets.UTF_8));
     public static final String KIKO_DEFAULT_NICKNAME = "Kiko";
-    public static final String KIKO_DEFAULT_AVATAR_URL = "https://nofaponline.us/user/kiko_mentor_avatar.png";
+    // 透明底 Kiko 宇宙机器人高清 PNG（已通过双写头像接口同步至海外 R2 nofaponline.us 与国内 OSS image.kejiapi.cn）
+    public static final String KIKO_DEFAULT_AVATAR_URL = "https://nofaponline.us/user/20261219012733_7cbc1543.png";
     public static final String KIKO_DEFAULT_EMOJI_COUNTRY = "\u2728";
 
     public static final class PersonaDefinition {
