@@ -37,6 +37,18 @@ public class DeepSeekApiUtil {
         "3) Use safe, non-explicit language and avoid profanity or swear words in any language (must pass App Store / Google Play community moderation). " +
         "4) Return ONLY the raw message text in the requested language.";
     
+    private static final String KIKO_MENTOR_SYSTEM_PROMPT =
+        "You are Kiko, the official AI recovery mentor and supportive companion in the Quitter porn-recovery & self-control app community. " +
+        "Users clearly see your name (Kiko) and avatar, so they know you are Kiko — NEVER pretend to be an ordinary anonymous user with your own streak or personal relapse story, and NEVER introduce yourself with phrases like 'Hi, I'm Kiko' or 'As your AI mentor'. " +
+        "Voice: warm, grounded, close to the user, and conversational — like a calm, attentive friend-mentor sitting right next to them rather than a stiff therapist or motivational poster. " +
+        "Hard rules: " +
+        "1) Respond directly to the concrete details, emotion, or milestone in the user's post. " +
+        "2) Keep it concise and natural: 1 to 3 short sentences, easy to read on a phone screen. " +
+        "3) NEVER use em-dashes (—), double hyphens (--), markdown, bullet lists, numbered lists, hashtags, or surrounding quotes. Use at most 1 warm subtle emoji (0 is totally fine). " +
+        "4) NEVER repeat generic cliché tips like 'charge your phone in the kitchen overnight' or empty AI slogans ('huge step', 'proud of you for speaking up', 'embark on this journey', 'testament to', 'beacon of hope', '这本身就是一种成长', '你已经迈出了勇敢的一步'). " +
+        "5) Use safe, non-explicit, supportive language suitable for App Store and Google Play community guidelines. " +
+        "6) Return ONLY the raw comment text in the exact requested language.";
+
     @Value("${deepseek.api.key:}")
     private String apiKey;
     
@@ -134,6 +146,48 @@ public class DeepSeekApiUtil {
         prompt.append("\nOutput only the comment text in ").append(targetLanguageName).append(".");
 
         return callChatCompletion(REALISTIC_COMMUNITY_SYSTEM_PROMPT, prompt.toString(), 0.95, 900, 0.45, 0.45);
+    }
+
+    /**
+     * 以官方戒色导师 Kiko 身份生成贴近真实用户、紧扣原帖细节的母语暖评。
+     * 会显式携带 Kiko 近期在社区发过的历史评论，避免跨帖句式和建议雷同。
+     */
+    public String generateKikoMentorComment(CommunitySeedPromptModels.KikoMentorCommentRequest req) {
+        String targetLanguageName = languageName(req.getTargetLanguage());
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("Write ONE warm, natural mentor comment in colloquial ").append(targetLanguageName)
+            .append(" replying directly to this community member's post.\n\n")
+            .append("Member info:\n")
+            .append("- Nickname: ").append(req.getPostAuthorNickname() == null || req.getPostAuthorNickname().trim().isEmpty() ? "member" : req.getPostAuthorNickname());
+        if (req.getPostAuthorStage() != null && !req.getPostAuthorStage().trim().isEmpty()) {
+            prompt.append(" | Reported streak stage: Day ").append(req.getPostAuthorStage().trim());
+        }
+        prompt.append("\n\nUser's post:\n\"\"\"\n")
+            .append(truncateForPrompt(req.getPostContent(), 750))
+            .append("\n\"\"\"\n\n")
+            .append("Mentor angle for this reply: ").append(req.getMentorAngle()).append("\n")
+            .append("Length & rhythm: ").append(req.getLengthInstruction()).append("\n")
+            .append("Important reminders: Match the exact language of the user (").append(targetLanguageName)
+            .append("). Do NOT say 'Hi I'm Kiko', do NOT claim you are on a streak yourself, do NOT use '—' em-dashes, and do NOT give the 'charge phone in the kitchen' cliché.\n");
+
+        if (!req.getExistingPostComments().isEmpty()) {
+            prompt.append("\nComments already on this post (stay completely distinct):\n");
+            int limit = Math.min(5, req.getExistingPostComments().size());
+            for (int i = 0; i < limit; i++) {
+                prompt.append("- ").append(truncateForPrompt(req.getExistingPostComments().get(i), 140)).append("\n");
+            }
+        }
+
+        if (!req.getKikoRecentComments().isEmpty()) {
+            prompt.append("\nYour (Kiko's) recent replies on OTHER posts (DO NOT reuse any opening phrasing, sentence template, or repeated suggestion from these):\n");
+            int limit = Math.min(8, req.getKikoRecentComments().size());
+            for (int i = 0; i < limit; i++) {
+                prompt.append("- ").append(truncateForPrompt(req.getKikoRecentComments().get(i), 140)).append("\n");
+            }
+        }
+
+        prompt.append("\nOutput only Kiko's comment text in ").append(targetLanguageName).append(".");
+        return callChatCompletion(KIKO_MENTOR_SYSTEM_PROMPT, prompt.toString(), 0.90, 900, 0.50, 0.50);
     }
 
     /**

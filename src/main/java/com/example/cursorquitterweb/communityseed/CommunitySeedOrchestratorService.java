@@ -70,6 +70,15 @@ public class CommunitySeedOrchestratorService {
     private static final DateTimeFormatter UTC_ISO_FORMATTER =
         DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneOffset.UTC);
 
+    // 官方 Kiko 戒色导师多样化互动视角：每条都能根据原帖是破戒/冲动/打卡/提问自然适配，彻底杜绝复读同一招
+    private static final List<String> KIKO_MENTOR_ANGLES = Collections.unmodifiableList(Arrays.asList(
+        "Warm validation & gentle reframe: acknowledge the exact feeling or moment they shared without judging, and offer ONE grounded perspective shift that eases pressure or guilt.",
+        "Notice their real progress: spotlight one concrete sign of self-awareness, honesty, or effort in what they wrote, and keep the encouragement calm and personal.",
+        "One tailored tiny next step: reflect their exact situation first, then suggest ONE small, low-pressure action suited ONLY to what they described (never generic phone-in-kitchen clichés).",
+        "Caring companion check-in: respond directly to their post with warmth, then ask ONE gentle, natural follow-up question that invites them to share how they are feeling right now.",
+        "Quiet steady presence: keep it extra brief and warm (1-2 short natural sentences) so they feel genuinely heard and supported right now without being overwhelmed with advice."
+    ));
+
     private static final List<String> COMMENT_ANGLES = Collections.unmodifiableList(Arrays.asList(
         "Brief grounded empathy: relate directly to one concrete feeling or situation in the post without preaching.",
         "Practical tip: share ONE small concrete habit or boundary that worked for you — match the exact trigger in the post (do NOT give generic advice unrelated to the post).",
@@ -160,12 +169,11 @@ public class CommunitySeedOrchestratorService {
     private final Random random = new Random();
 
     /**
-     * 每日编排：
-     * 1. 幂等推进 40 位人设的连续戒色天数；
-     * 2. 通过 D1 主键原子锁确保多节点每天仅编排 1 次，随机规划 1~3 篇拟真发帖任务。
+     * 每日假人发帖编排（默认已通过 seedPostsEnabled=false 关闭）：
+     * 仅在显式开启假人发帖时，才推进假人人设天数并排期 SEED_POST。
      */
     public int planDailyPostsIfNeeded() {
-        if (!properties.isEnabled()) {
+        if (!properties.isEnabled() || !properties.isSeedPostsEnabled()) {
             return 0;
         }
         personaService.ensureReady();
@@ -273,8 +281,8 @@ public class CommunitySeedOrchestratorService {
 
     /**
      * 真人冷帖温暖托底扫描器：
-     * 找出发布在 20 ~ 240 分钟内、非种子账号所发、且评论数仍为 0 的真实用户帖子，
-     * 幂等安排 1 条紧扣正文细节的暖评与 2 批共 2~4 个赞。
+     * 找出发布在 1 ~ 240 分钟内、非种子/非 Kiko 账号所发、且评论数仍为 0 的真实用户帖子，
+     * 默认幂等安排 1 条官方 Kiko 戒色导师的原帖母语暖评（不再发假人刷赞）。
      */
     public int scanAndScheduleRealPostWarmup() {
         if (!properties.isEnabled() || !properties.isWarmupRealPostsEnabled()) {
@@ -303,10 +311,10 @@ public class CommunitySeedOrchestratorService {
             UUID authorId = EntityMapper.getUUID(row, "user_id");
             String content = EntityMapper.getString(row, "content");
             OffsetDateTime createdAt = EntityMapper.getOffsetDateTime(row, "created_at");
-            if (postId == null || authorId == null || createdAt == null || content == null || content.trim().length() < 8) {
+            if (postId == null || authorId == null || createdAt == null || content == null || content.trim().length() < 2) {
                 continue;
             }
-            // 仅托底真实用户帖，跳过种子人设帖
+            // 仅托底真实用户帖，跳过历史假人人设帖与 Kiko 自身
             if (personaService.isSeedUserId(authorId)) {
                 continue;
             }
@@ -316,25 +324,50 @@ public class CommunitySeedOrchestratorService {
                 continue;
             }
 
-            // 已有任何评论则绝不插嘴
+            // 已有任何评论则绝不插嘴，优先把互动空间留给真实社区成员
             if (countActiveComments(postId) > 0) {
                 continue;
             }
 
             String postLang = translationService.normalizeOriginalLanguage(
                 EntityMapper.getString(row, "original_language"), content);
+            String warmupCommentJobId = "warmup-comment-" + postId.toString();
+
+            if (properties.isWarmupUseKikoMentor()) {
+                // Kiko 官方导师身份：100% 跟随发帖用户母语，1~3 分钟内温暖回应
+                Instant commentTime = now.plus(45 + random.nextInt(135), ChronoUnit.SECONDS);
+                Map<String, Object> commentPayload = new HashMap<>();
+                commentPayload.put("mode", "kiko_mentor");
+                commentPayload.put("targetLanguage", postLang);
+                commentPayload.put("angle", pickRandom(KIKO_MENTOR_ANGLES));
+
+                boolean inserted = insertPendingJob(
+                    warmupCommentJobId, todayStr, JOB_REAL_WARMUP_COMMENT, commentTime,
+                    SeedPersonaCatalog.KIKO_MENTOR_KEY, postId.toString(), null, commentPayload, now
+                );
+                if (!inserted) {
+                    continue;
+                }
+
+                if (properties.isWarmupRealPostLikesEnabled()) {
+                    scheduleWarmupLikeBursts(postId, todayStr, now);
+                }
+
+                scheduled++;
+                LogUtil.logInfo(logger, "已为真实用户帖子 {}（已发 {} 分钟，0 评论，语种 {}）排期 Kiko 导师暖评",
+                    postId, ageMinutes, postLang);
+                continue;
+            }
+
             CommunitySeedPersonaService.PersonaState helper =
                 personaService.pickCommenter(postLang, Collections.<String>emptySet(), true, now);
             if (helper == null) {
                 continue;
             }
-            // 优先使用与原帖同语种的母语人设；若原帖语种不在人设池内（如 id/sv/zh），则由人设用自己母语评论（国旗一致），
-            // 由后端 13 语种自动翻译无缝译给真实用户，避免“美国国旗发印尼语原文”的违和感。
             String commentLang = helper.getLanguageCode().equalsIgnoreCase(postLang)
                 ? postLang
                 : helper.getLanguageCode();
 
-            String warmupCommentJobId = "warmup-comment-" + postId.toString();
             Instant commentTime = now.plus(3 + random.nextInt(15), ChronoUnit.MINUTES);
             Map<String, Object> commentPayload = new HashMap<>();
             commentPayload.put("targetLanguage", commentLang);
@@ -348,22 +381,9 @@ public class CommunitySeedOrchestratorService {
                 continue;
             }
 
-            // 同步安排 2 批自然点赞（共 2~4 个赞），分散在 2~110 分钟内
-            Map<String, Object> likePayload1 = new HashMap<>();
-            likePayload1.put("burstCount", 1 + random.nextInt(2));
-            insertPendingJob(
-                "warmup-like-1-" + postId.toString(), todayStr, JOB_REAL_WARMUP_LIKE,
-                now.plus(2 + random.nextInt(12), ChronoUnit.MINUTES),
-                null, postId.toString(), null, likePayload1, now
-            );
-
-            Map<String, Object> likePayload2 = new HashMap<>();
-            likePayload2.put("burstCount", 1 + random.nextInt(2));
-            insertPendingJob(
-                "warmup-like-2-" + postId.toString(), todayStr, JOB_REAL_WARMUP_LIKE,
-                now.plus(35 + random.nextInt(75), ChronoUnit.MINUTES),
-                null, postId.toString(), null, likePayload2, now
-            );
+            if (properties.isWarmupRealPostLikesEnabled()) {
+                scheduleWarmupLikeBursts(postId, todayStr, now);
+            }
 
             scheduled++;
             LogUtil.logInfo(logger, "已为真实用户冷帖 {}（已发 {} 分钟，0 评论，语种 {}）排期温暖托底任务，人设: {}",
@@ -371,6 +391,24 @@ public class CommunitySeedOrchestratorService {
         }
 
         return scheduled;
+    }
+
+    private void scheduleWarmupLikeBursts(UUID postId, String todayStr, Instant now) {
+        Map<String, Object> likePayload1 = new HashMap<>();
+        likePayload1.put("burstCount", 1 + random.nextInt(2));
+        insertPendingJob(
+            "warmup-like-1-" + postId.toString(), todayStr, JOB_REAL_WARMUP_LIKE,
+            now.plus(2 + random.nextInt(12), ChronoUnit.MINUTES),
+            null, postId.toString(), null, likePayload1, now
+        );
+
+        Map<String, Object> likePayload2 = new HashMap<>();
+        likePayload2.put("burstCount", 1 + random.nextInt(2));
+        insertPendingJob(
+            "warmup-like-2-" + postId.toString(), todayStr, JOB_REAL_WARMUP_LIKE,
+            now.plus(35 + random.nextInt(75), ChronoUnit.MINUTES),
+            null, postId.toString(), null, likePayload2, now
+        );
     }
 
     private void processClaimedJob(Map<String, Object> jobRow, Instant now) throws Exception {
@@ -382,12 +420,34 @@ public class CommunitySeedOrchestratorService {
         Map<String, Object> payload = parsePayload(EntityMapper.getString(jobRow, "payload_json"));
 
         if (JOB_SEED_POST.equals(jobType)) {
+            if (!properties.isSeedPostsEnabled()) {
+                markJobStatus(jobId, STATUS_SKIPPED, "seed_posts_disabled", now);
+                return;
+            }
             executeSeedPostJob(jobId, personaKey, now);
         } else if (JOB_SEED_COMMENT.equals(jobType)) {
+            if (!properties.isSeedPostsEnabled()) {
+                markJobStatus(jobId, STATUS_SKIPPED, "seed_posts_disabled", now);
+                return;
+            }
             executeSeedCommentJob(jobId, personaKey, targetPostIdStr, payload, now);
         } else if (JOB_SEED_REPLY.equals(jobType)) {
+            if (!properties.isSeedPostsEnabled()) {
+                markJobStatus(jobId, STATUS_SKIPPED, "seed_posts_disabled", now);
+                return;
+            }
             executeSeedReplyJob(jobId, personaKey, targetPostIdStr, targetCommentIdStr, payload, now);
-        } else if (JOB_SEED_LIKE.equals(jobType) || JOB_REAL_WARMUP_LIKE.equals(jobType)) {
+        } else if (JOB_SEED_LIKE.equals(jobType)) {
+            if (!properties.isSeedPostsEnabled()) {
+                markJobStatus(jobId, STATUS_SKIPPED, "seed_posts_disabled", now);
+                return;
+            }
+            executeLikeJob(jobId, targetPostIdStr, payload, now);
+        } else if (JOB_REAL_WARMUP_LIKE.equals(jobType)) {
+            if (!properties.isWarmupRealPostLikesEnabled()) {
+                markJobStatus(jobId, STATUS_SKIPPED, "warmup_likes_disabled", now);
+                return;
+            }
             executeLikeJob(jobId, targetPostIdStr, payload, now);
         } else if (JOB_REAL_WARMUP_COMMENT.equals(jobType)) {
             executeRealPostWarmupCommentJob(jobId, personaKey, targetPostIdStr, payload, now);
@@ -806,8 +866,7 @@ public class CommunitySeedOrchestratorService {
                                                  Map<String, Object> payload,
                                                  Instant now) {
         UUID postId = parseUuid(targetPostIdStr);
-        CommunitySeedPersonaService.PersonaState helper = personaService.findByKey(personaKey);
-        if (postId == null || helper == null) {
+        if (postId == null) {
             markJobStatus(jobId, STATUS_SKIPPED, "missing_warmup_target", now);
             return;
         }
@@ -824,6 +883,18 @@ public class CommunitySeedOrchestratorService {
         }
 
         Post post = postOpt.get();
+        // 开启 Kiko 导师模式时，即便队列里残留旧版假人排期的 REAL_POST_WARMUP_COMMENT 任务，也统一转由 Kiko 身份暖评
+        if (properties.isWarmupUseKikoMentor() || SeedPersonaCatalog.KIKO_MENTOR_KEY.equals(personaKey)) {
+            executeKikoMentorWarmupCommentJob(jobId, post, payload, now);
+            return;
+        }
+
+        CommunitySeedPersonaService.PersonaState helper = personaService.findByKey(personaKey);
+        if (helper == null) {
+            markJobStatus(jobId, STATUS_SKIPPED, "missing_warmup_target", now);
+            return;
+        }
+
         String targetLang = asString(payload.get("targetLanguage"),
             translationService.normalizeOriginalLanguage(post.getOriginalLanguage(), post.getContent()));
         String angle = asString(payload.get("angle"), COMMENT_ANGLES.get(0));
@@ -872,6 +943,84 @@ public class CommunitySeedOrchestratorService {
             postId, helper.getNickname(), targetLang);
     }
 
+    /**
+     * 以官方 Kiko 导师身份执行真实用户帖子暖评：
+     * - 昵称固定为 Kiko，头像固定为 Kiko 宇宙机器人高清图，userStage 传空串（旧版 App 自动隐藏星球/国旗假徽章）；
+     * - 严格使用发帖人母语回复，并结合 Kiko 最近 10 条历史评论防重，杜绝复读机。
+     */
+    private void executeKikoMentorWarmupCommentJob(String jobId,
+                                                   Post post,
+                                                   Map<String, Object> payload,
+                                                   Instant now) {
+        UUID postId = post.getPostId();
+        CommunitySeedPersonaService.PersonaState kiko = personaService.getKikoMentorProfile();
+        if (kiko == null) {
+            markJobStatus(jobId, STATUS_SKIPPED, "missing_kiko_profile", now);
+            return;
+        }
+
+        // 强制按原帖正文/语种确定回复语言，彻底解决“跨语种错配”问题
+        String targetLang = translationService.normalizeOriginalLanguage(post.getOriginalLanguage(), post.getContent());
+        String rawAngle = asString(payload.get("angle"), null);
+        String mentorAngle = (rawAngle != null && KIKO_MENTOR_ANGLES.contains(rawAngle))
+            ? rawAngle
+            : pickRandom(KIKO_MENTOR_ANGLES);
+        int minChars = isCjkLanguage(targetLang) ? 6 : 16;
+
+        List<String> kikoRecentComments = fetchAuthorRecentComments(kiko.getUserId(), 10);
+        List<String> guardExisting = new ArrayList<>(kikoRecentComments.size() + 1);
+        if (post.getContent() != null && !post.getContent().trim().isEmpty()) {
+            guardExisting.add(post.getContent().trim());
+        }
+        guardExisting.addAll(kikoRecentComments);
+
+        CommunitySeedPromptModels.KikoMentorCommentRequest req = new CommunitySeedPromptModels.KikoMentorCommentRequest(
+            targetLang,
+            post.getUserNickname(),
+            post.getUserStage(),
+            post.getContent(),
+            mentorAngle,
+            "Keep it warm, natural, and conversational: 1-3 short sentences (roughly 18-55 words in English, or natural equivalent in target language).",
+            Collections.<String>emptyList(),
+            kikoRecentComments
+        );
+
+        String validComment = generateValidatedKikoComment(
+            () -> deepSeekApiUtil.generateKikoMentorComment(req),
+            guardExisting,
+            minChars,
+            360
+        );
+        if (validComment == null) {
+            throw new IllegalStateException("DeepSeek未能生成通过 Kiko 导师质量闸门的暖评内容");
+        }
+
+        // userStage 传空串：存量 iOS/Android 客户端自动不展示“月球/国旗”假标签，仅清爽展示 Kiko 机器人头像 + Kiko 昵称
+        commentService.createComment(
+            postId.toString(),
+            kiko.getUserId().toString(),
+            kiko.getNickname(),
+            "",
+            kiko.getAvatarUrl(),
+            validComment,
+            targetLang,
+            kiko.getEmojiCountry()
+        );
+
+        // 评论落库后立即标记 DONE，避免附带点赞波动引发重复评论
+        markJobStatus(jobId, STATUS_DONE, null, now);
+        if (properties.isKikoSupportLikeEnabled()) {
+            try {
+                postLikeService.likePost(postId);
+            } catch (Exception likeErr) {
+                LogUtil.logWarn(logger, "Kiko 暖评已落库，但附带鼓励赞异常（不影响主评论）: postId={}, err={}",
+                    postId, likeErr.getMessage());
+            }
+        }
+        LogUtil.logInfo(logger, "✓ Kiko 导师暖评落库: postId={}, nickname={}, lang={}, len={}",
+            postId, kiko.getNickname(), targetLang, validComment.length());
+    }
+
     private void executeLikeJob(String jobId, String targetPostIdStr, Map<String, Object> payload, Instant now) {
         UUID postId = parseUuid(targetPostIdStr);
         if (postId == null) {
@@ -911,6 +1060,22 @@ public class CommunitySeedOrchestratorService {
                 return check.getCleanedContent();
             }
             LogUtil.logWarn(logger, "生成文案未通过拟真闸门 ({}/{}), 原因: {}", attempt, MAX_GEN_ATTEMPTS, check.getRejectReason());
+        }
+        return null;
+    }
+
+    private String generateValidatedKikoComment(TextSupplier supplier,
+                                                List<String> existingTexts,
+                                                int minChars,
+                                                int maxChars) {
+        for (int attempt = 1; attempt <= MAX_GEN_ATTEMPTS; attempt++) {
+            String candidate = supplier.get();
+            CommunityContentQualityGuard.ValidationResult check =
+                CommunityContentQualityGuard.validateKikoMentorComment(candidate, existingTexts, minChars, maxChars);
+            if (check.isValid()) {
+                return check.getCleanedContent();
+            }
+            LogUtil.logWarn(logger, "Kiko 导师评论未通过质量闸门 ({}/{}), 原因: {}", attempt, MAX_GEN_ATTEMPTS, check.getRejectReason());
         }
         return null;
     }
@@ -1293,6 +1458,30 @@ public class CommunitySeedOrchestratorService {
         List<Map<String, Object>> rows = d1Util.queryList(
             "SELECT content FROM comments WHERE post_id = ? AND is_deleted = ? ORDER BY created_at ASC LIMIT 20",
             postId.toString(), false
+        );
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> contents = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            String c = EntityMapper.getString(row, "content");
+            if (c != null && !c.trim().isEmpty()) {
+                contents.add(c.trim());
+            }
+        }
+        return contents;
+    }
+
+    /**
+     * 拉取指定账号（如 Kiko 官方导师）近期在社区发表的评论，防止跨帖复读同一句式或建议。
+     */
+    private List<String> fetchAuthorRecentComments(UUID authorUserId, int limit) {
+        if (authorUserId == null) {
+            return Collections.emptyList();
+        }
+        List<Map<String, Object>> rows = d1Util.queryList(
+            "SELECT content FROM comments WHERE user_id = ? AND is_deleted = ? ORDER BY created_at DESC LIMIT ?",
+            authorUserId.toString(), false, limit
         );
         if (rows == null || rows.isEmpty()) {
             return Collections.emptyList();

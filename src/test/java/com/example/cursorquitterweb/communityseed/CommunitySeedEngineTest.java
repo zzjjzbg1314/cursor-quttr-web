@@ -15,6 +15,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -180,12 +181,206 @@ class CommunitySeedEngineTest {
     @Test
     void planDailyPostsRespectsMultiNodeIdempotencyLock() {
         properties.setEnabled(true);
+        properties.setSeedPostsEnabled(true);
         // 模拟另一台节点已抢先写入当日 marker，本节点 INSERT OR IGNORE 返回 0
         when(d1Util.execute(contains("INSERT OR IGNORE INTO community_drip_jobs"), any())).thenReturn(0);
 
         int scheduled = orchestratorService.planDailyPostsIfNeeded();
         assertEquals(0, scheduled);
         verify(personaService, never()).pickPostAuthor(any(Boolean.class), any(), any());
+    }
+
+    @Test
+    void seedPostsAreDisabledByDefaultAndPendingFakeJobsAreSkippedCleanly() {
+        properties.setEnabled(true);
+        // 默认 seedPostsEnabled=false：不编排每日假人帖
+        assertFalse(properties.isSeedPostsEnabled());
+        assertEquals(0, orchestratorService.planDailyPostsIfNeeded());
+        verify(d1Util, never()).execute(contains("INSERT OR IGNORE INTO community_drip_jobs"), any());
+
+        // 模拟 D1 中仍残留历史排期的假人发帖/假人评论/假人点赞/冷帖刷赞任务：执行时全部安全 SKIP
+        Map<String, Object> fakePostJob = new HashMap<>();
+        fakePostJob.put("job_id", "legacy-seed-post-1");
+        fakePostJob.put("job_type", CommunitySeedOrchestratorService.JOB_SEED_POST);
+        fakePostJob.put("persona_key", "us_dan99");
+        fakePostJob.put("attempt_count", 0);
+
+        Map<String, Object> fakeLikeJob = new HashMap<>();
+        fakeLikeJob.put("job_id", "legacy-warmup-like-1");
+        fakeLikeJob.put("job_type", CommunitySeedOrchestratorService.JOB_REAL_WARMUP_LIKE);
+        fakeLikeJob.put("target_post_id", UUID.randomUUID().toString());
+        fakeLikeJob.put("attempt_count", 0);
+
+        when(d1Util.queryList(contains("FROM community_drip_jobs WHERE status = ?"), any()))
+            .thenReturn(Arrays.asList(fakePostJob, fakeLikeJob));
+        when(d1Util.execute(contains("UPDATE community_drip_jobs SET status = ?"), any())).thenReturn(1);
+
+        int ran = orchestratorService.executeDueDripJobs();
+        assertEquals(2, ran);
+        verify(deepSeekApiUtil, never()).generateRealisticSeedPost(any());
+        verify(postService, never()).createPost(any(), any(), any(), any(), any(), any(), any());
+        verify(postLikeService, never()).likePost(any());
+        verify(d1Util, times(1)).execute(
+            contains("UPDATE community_drip_jobs SET status = ?, last_error = ?"),
+            eq(CommunitySeedOrchestratorService.STATUS_SKIPPED),
+            eq("seed_posts_disabled"),
+            anyString(),
+            eq("legacy-seed-post-1")
+        );
+        verify(d1Util, times(1)).execute(
+            contains("UPDATE community_drip_jobs SET status = ?, last_error = ?"),
+            eq(CommunitySeedOrchestratorService.STATUS_SKIPPED),
+            eq("warmup_likes_disabled"),
+            anyString(),
+            eq("legacy-warmup-like-1")
+        );
+    }
+
+    @Test
+    void kikoMentorQualityGuardRejectsClichesEmDashAndFakeHumanClaims() {
+        // 拦截高频复读的“厨房充手机”套话
+        assertFalse(CommunityContentQualityGuard.validateKikoMentorComment(
+            "One small thing that helps is charging my phone in the kitchen overnight so late night scrolling gets harder.",
+            Collections.<String>emptyList(), 16, 360
+        ).isValid());
+
+        // 拦截 AI 破折号（—）
+        assertFalse(CommunityContentQualityGuard.validateKikoMentorComment(
+            "That quiet shift is real — you are noticing your triggers much earlier now.",
+            Collections.<String>emptyList(), 16, 360
+        ).isValid());
+
+        // 拦截生硬自我介绍与假装自己也在打卡
+        assertFalse(CommunityContentQualityGuard.validateKikoMentorComment(
+            "Hi, I'm Kiko! Keep pushing through day 3 and take it one hour at a time.",
+            Collections.<String>emptyList(), 16, 360
+        ).isValid());
+        assertFalse(CommunityContentQualityGuard.validateKikoMentorComment(
+            "I'm on day 12 right now too, nights are definitely the hardest part.",
+            Collections.<String>emptyList(), 16, 360
+        ).isValid());
+
+        // 拦截跨帖撞车开头
+        List<String> kikoHistory = Collections.singletonList(
+            "Catching that urge before it snowballs takes real awareness, especially when you are tired."
+        );
+        assertFalse(CommunityContentQualityGuard.validateKikoMentorComment(
+            "Catching that urge before midnight is never easy, give yourself credit tonight.",
+            kikoHistory, 16, 360
+        ).isValid());
+
+        // 贴近用户的自然中文/英文 Kiko 导师评论应放行
+        assertTrue(CommunityContentQualityGuard.validateKikoMentorComment(
+            "连着坚持到第 5 天已经很不容易了，晚上洗完澡发呆确实最容易起念头。今晚如果又觉得躁，先起身倒杯温水离开床边几分钟，我一直都在。",
+            kikoHistory, 6, 360
+        ).isValid());
+        assertTrue(CommunityContentQualityGuard.validateKikoMentorComment(
+            "Late nights after a draining shift hit hard, and catching yourself right after a slip matters way more than beating yourself up. Try closing the screen for ten minutes and letting your head cool down first.",
+            kikoHistory, 16, 360
+        ).isValid());
+    }
+
+    @Test
+    void realPostWarmupSchedulesAndExecutesAsKikoInAuthorExactLanguage() {
+        properties.setEnabled(true);
+        properties.setWarmupRealPostsEnabled(true);
+        assertTrue(properties.isWarmupUseKikoMentor());
+
+        UUID realPostId = UUID.randomUUID();
+        UUID realUserId = UUID.randomUUID();
+
+        // 1) 验证扫描排期：使用官方 Kiko 身份 + 原帖母语（含中文/印尼语等所有语种）+ 默认不排假人刷赞
+        Map<String, Object> postRow = new HashMap<>();
+        postRow.put("post_id", realPostId.toString());
+        postRow.put("user_id", realUserId.toString());
+        postRow.put("user_nickname", "小陈");
+        postRow.put("content", "第1天加油");
+        postRow.put("original_language", "zh");
+        postRow.put("created_at", OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(2).toString());
+
+        Map<String, Object> zeroCount = new HashMap<>();
+        zeroCount.put("cnt", 0L);
+
+        when(d1Util.queryList(contains("FROM posts WHERE is_deleted = ?"), eq(false)))
+            .thenReturn(Collections.singletonList(postRow));
+        when(personaService.isSeedUserId(realUserId)).thenReturn(false);
+        when(d1Util.queryOne(contains("SELECT COUNT(*) AS cnt FROM comments"), eq(realPostId.toString()), eq(false)))
+            .thenReturn(zeroCount);
+        when(translationServiceMock.normalizeOriginalLanguage(eq("zh"), eq("第1天加油"))).thenReturn("zh");
+        when(d1Util.execute(contains("INSERT OR IGNORE INTO community_drip_jobs"), any())).thenReturn(1);
+
+        int scheduled = orchestratorService.scanAndScheduleRealPostWarmup();
+        assertEquals(1, scheduled);
+
+        // 仅插入 1 条 Kiko 暖评任务（不再插入 2 批假人刷赞任务）
+        ArgumentCaptor<Object> insertArgs = ArgumentCaptor.forClass(Object.class);
+        verify(d1Util, times(1)).execute(contains("INSERT OR IGNORE INTO community_drip_jobs"), insertArgs.capture());
+        boolean hasKikoKey = false;
+        boolean hasZhTarget = false;
+        for (Object arg : insertArgs.getAllValues()) {
+            if (arg != null && SeedPersonaCatalog.KIKO_MENTOR_KEY.equals(arg.toString())) {
+                hasKikoKey = true;
+            }
+            if (arg != null && arg.toString().contains("\"targetLanguage\":\"zh\"")) {
+                hasZhTarget = true;
+            }
+        }
+        assertTrue(hasKikoKey, "Expected official_kiko_mentor persona key");
+        assertTrue(hasZhTarget, "Expected author native language zh in Kiko payload");
+
+        // 2) 验证执行：哪怕队列里是旧版假人 persona_key，也强制以 Kiko 昵称 + Kiko 机器人头像 + userStage="" 落库并附带 1 个支持赞
+        CommunitySeedPersonaService.PersonaState kiko = new CommunitySeedPersonaService.PersonaState(
+            SeedPersonaCatalog.KIKO_MENTOR_KEY,
+            SeedPersonaCatalog.KIKO_MENTOR_USER_ID,
+            "Kiko",
+            SeedPersonaCatalog.KIKO_DEFAULT_AVATAR_URL,
+            "AI",
+            SeedPersonaCatalog.KIKO_DEFAULT_EMOJI_COUNTRY,
+            "en",
+            "KIKO_RECOVERY_MENTOR",
+            "warm mentor",
+            25, 0, 365, 365, 0, null, null, null
+        );
+
+        Map<String, Object> dueJob = new HashMap<>();
+        dueJob.put("job_id", "warmup-comment-" + realPostId);
+        dueJob.put("job_type", CommunitySeedOrchestratorService.JOB_REAL_WARMUP_COMMENT);
+        dueJob.put("persona_key", "us_dan99");
+        dueJob.put("target_post_id", realPostId.toString());
+        dueJob.put("payload_json", "{\"targetLanguage\":\"en\"}");
+        dueJob.put("attempt_count", 0);
+
+        Post realPost = new Post();
+        realPost.setPostId(realPostId);
+        realPost.setUserId(realUserId);
+        realPost.setUserNickname("小陈");
+        realPost.setUserStage("1");
+        realPost.setContent("第1天加油");
+        realPost.setOriginalLanguage("zh");
+
+        when(d1Util.queryList(contains("FROM community_drip_jobs WHERE status = ?"), any()))
+            .thenReturn(Collections.singletonList(dueJob));
+        when(d1Util.execute(contains("UPDATE community_drip_jobs SET status = ?"), any())).thenReturn(1);
+        when(postService.findById(realPostId)).thenReturn(Optional.of(realPost));
+        when(personaService.getKikoMentorProfile()).thenReturn(kiko);
+        when(d1Util.queryList(contains("SELECT content FROM comments WHERE user_id = ?"), any()))
+            .thenReturn(Collections.<Map<String, Object>>emptyList());
+        when(deepSeekApiUtil.generateKikoMentorComment(any()))
+            .thenReturn("迈出第 1 天本身就需要很大的决心，今天先不用给自己太大压力，把当下这一天稳稳过好就好。有烦躁的时候随时回来聊聊。");
+
+        int ran = orchestratorService.executeDueDripJobs();
+        assertEquals(1, ran);
+        verify(commentService, times(1)).createComment(
+            eq(realPostId.toString()),
+            eq(SeedPersonaCatalog.KIKO_MENTOR_USER_ID.toString()),
+            eq("Kiko"),
+            eq(""),
+            eq(SeedPersonaCatalog.KIKO_DEFAULT_AVATAR_URL),
+            contains("迈出第 1 天"),
+            eq("zh"),
+            eq(SeedPersonaCatalog.KIKO_DEFAULT_EMOJI_COUNTRY)
+        );
+        verify(postLikeService, times(1)).likePost(eq(realPostId));
     }
 
     @Test
@@ -218,7 +413,6 @@ class CommunitySeedEngineTest {
         when(d1Util.queryList(contains("FROM community_drip_jobs WHERE status = ?"), any()))
             .thenReturn(Collections.singletonList(jobRow));
         when(d1Util.execute(contains("UPDATE community_drip_jobs SET status = ?"), any())).thenReturn(1);
-        when(personaService.findByKey(def.getPersonaKey())).thenReturn(helper);
         when(postService.findById(postId)).thenReturn(Optional.of(realPost));
         // 已有 1 条真实评论
         Map<String, Object> countRow = new HashMap<>();
@@ -228,6 +422,7 @@ class CommunitySeedEngineTest {
 
         int ran = orchestratorService.executeDueDripJobs();
         assertEquals(1, ran);
+        verify(deepSeekApiUtil, never()).generateKikoMentorComment(any());
         verify(deepSeekApiUtil, never()).generateRealisticSeedComment(any());
         verify(commentService, never()).createComment(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
     }
@@ -261,6 +456,7 @@ class CommunitySeedEngineTest {
     @Test
     void seedPostSkipsAutomaticallyWhenRealUsersPosted3InLast24Hours() {
         properties.setEnabled(true);
+        properties.setSeedPostsEnabled(true);
         properties.setAdaptiveBackfillEnabled(true);
         SeedPersonaCatalog.PersonaDefinition def = SeedPersonaCatalog.findByKey("us_dan99");
         CommunitySeedPersonaService.PersonaState author = new CommunitySeedPersonaService.PersonaState(
@@ -306,6 +502,7 @@ class CommunitySeedEngineTest {
     @Test
     void seedPostCapsAtOneWhenRealUsersPosted1AndIgnoresPostsOlderThan24Hours() {
         properties.setEnabled(true);
+        properties.setSeedPostsEnabled(true);
         properties.setAdaptiveBackfillEnabled(true);
         SeedPersonaCatalog.PersonaDefinition def = SeedPersonaCatalog.findByKey("us_dan99");
         UUID otherSeedUserId = SeedPersonaCatalog.findByKey("us_marcus_k").getUserId();
@@ -365,6 +562,7 @@ class CommunitySeedEngineTest {
     @Test
     void seedPostMarksDoneImmediatelyAfterCreateEvenIfDownstreamSchedulingFails() {
         properties.setEnabled(true);
+        properties.setSeedPostsEnabled(true);
         UUID postId = UUID.randomUUID();
         SeedPersonaCatalog.PersonaDefinition def = SeedPersonaCatalog.findByKey("us_dan99");
         CommunitySeedPersonaService.PersonaState author = new CommunitySeedPersonaService.PersonaState(
@@ -417,6 +615,8 @@ class CommunitySeedEngineTest {
     void realPostWarmupKeepsPersonaNativeLanguageWhenPostLangNotInPersonaPool() {
         properties.setEnabled(true);
         properties.setWarmupRealPostsEnabled(true);
+        properties.setWarmupUseKikoMentor(false);
+        properties.setWarmupRealPostLikesEnabled(true);
         UUID realPostId = UUID.randomUUID();
         UUID realUserId = UUID.randomUUID();
         SeedPersonaCatalog.PersonaDefinition def = SeedPersonaCatalog.findByKey("us_marcus_k");
@@ -460,5 +660,46 @@ class CommunitySeedEngineTest {
             }
         }
         assertTrue(foundEnTargetLang, "Expected en targetLanguage in warmup comment payload");
+    }
+
+    @Test
+    void personaServiceProvisionsKikoMentorWithoutSeedingFakePersonasWhenSeedPostsDisabled() {
+        CommunitySeedPersonaService realPersonaService = new CommunitySeedPersonaService();
+        CommunitySeedProperties props = new CommunitySeedProperties();
+        props.setEnabled(true);
+        props.setSeedPostsEnabled(false);
+        ReflectionTestUtils.setField(realPersonaService, "d1Util", d1Util);
+        ReflectionTestUtils.setField(realPersonaService, "properties", props);
+
+        when(d1Util.queryOne(contains("SELECT id, nickname, avatar_url FROM users"), eq(SeedPersonaCatalog.KIKO_MENTOR_USER_ID.toString())))
+            .thenReturn(null);
+
+        CommunitySeedPersonaService.PersonaState kiko = realPersonaService.getKikoMentorProfile();
+        assertNotNull(kiko);
+        assertEquals("Kiko", kiko.getNickname());
+        assertEquals(SeedPersonaCatalog.KIKO_MENTOR_USER_ID, kiko.getUserId());
+        assertEquals(SeedPersonaCatalog.KIKO_DEFAULT_AVATAR_URL, kiko.getAvatarUrl());
+        assertTrue(realPersonaService.isSeedUserId(SeedPersonaCatalog.KIKO_MENTOR_USER_ID));
+
+        // 验证已向 users 表写入官方 Kiko 账号，且不会批量初始化 40 个假人账号
+        verify(d1Util, times(1)).execute(
+            contains("INSERT OR IGNORE INTO users"),
+            eq(SeedPersonaCatalog.KIKO_MENTOR_USER_ID.toString()),
+            eq("Kiko"),
+            eq(SeedPersonaCatalog.KIKO_DEFAULT_AVATAR_URL),
+            eq(0),
+            eq("AI"),
+            eq(SeedPersonaCatalog.KIKO_DEFAULT_EMOJI_COUNTRY),
+            eq("en"),
+            anyString(),
+            anyString(),
+            eq(365),
+            contains("Kiko"),
+            eq(25),
+            eq(0),
+            anyString(),
+            anyString()
+        );
+        verify(d1Util, never()).execute(contains("INSERT OR IGNORE INTO community_seed_personas"), any());
     }
 }

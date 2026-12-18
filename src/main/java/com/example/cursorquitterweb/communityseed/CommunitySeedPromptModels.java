@@ -191,4 +191,45 @@ public final class CommunitySeedPromptModels {
         public String getParentCommentContent() { return parentCommentContent; }
         public List<String> getExistingReplies() { return existingReplies; }
     }
+
+    /**
+     * Kiko 官方戒色导师针对真实用户帖子的暖评请求上下文。
+     */
+    public static final class KikoMentorCommentRequest {
+        private final String targetLanguage;
+        private final String postAuthorNickname;
+        private final String postAuthorStage;
+        private final String postContent;
+        private final String mentorAngle;
+        private final String lengthInstruction;
+        private final List<String> existingPostComments;
+        private final List<String> kikoRecentComments;
+
+        public KikoMentorCommentRequest(String targetLanguage,
+                                        String postAuthorNickname,
+                                        String postAuthorStage,
+                                        String postContent,
+                                        String mentorAngle,
+                                        String lengthInstruction,
+                                        List<String> existingPostComments,
+                                        List<String> kikoRecentComments) {
+            this.targetLanguage = targetLanguage;
+            this.postAuthorNickname = postAuthorNickname;
+            this.postAuthorStage = postAuthorStage;
+            this.postContent = postContent;
+            this.mentorAngle = mentorAngle;
+            this.lengthInstruction = lengthInstruction;
+            this.existingPostComments = existingPostComments == null ? Collections.<String>emptyList() : existingPostComments;
+            this.kikoRecentComments = kikoRecentComments == null ? Collections.<String>emptyList() : kikoRecentComments;
+        }
+
+        public String getTargetLanguage() { return targetLanguage; }
+        public String getPostAuthorNickname() { return postAuthorNickname; }
+        public String getPostAuthorStage() { return postAuthorStage; }
+        public String getPostContent() { return postContent; }
+        public String getMentorAngle() { return mentorAngle; }
+        public String getLengthInstruction() { return lengthInstruction; }
+        public List<String> getExistingPostComments() { return existingPostComments; }
+        public List<String> getKikoRecentComments() { return kikoRecentComments; }
+    }
 }

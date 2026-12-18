@@ -51,7 +51,44 @@ public final class CommunityContentQualityGuard {
         "thank you for sharing your journey",
         "truly inspiring",
         "incredible resilience",
-        "keep shining"
+        "keep shining",
+        // 拦截高频复读的“手机放厨房充电”类模板建议与中式 AI 鸡汤套话
+        "charging my phone in the kitchen",
+        "charge my phone in the kitchen",
+        "charging your phone in the kitchen",
+        "charge your phone in the kitchen",
+        "phone in the kitchen overnight",
+        "leave your phone in the kitchen",
+        "put your phone in the kitchen",
+        "这本身就是一种成长",
+        "你已经迈出了勇敢的一步",
+        "这段旅程",
+        "为你感到骄傲"
+    ));
+
+    // Kiko 导师专用拦截：禁止假装自己也在戒色计数，也禁止生硬自我介绍
+    private static final List<String> KIKO_FORBIDDEN_PHRASES = Collections.unmodifiableList(Arrays.asList(
+        "i'm on day ",
+        "i’m on day ",
+        "i am on day ",
+        "my own streak",
+        "when i relapsed",
+        "i broke my streak",
+        "hi, i'm kiko",
+        "hi, i’m kiko",
+        "hello, i'm kiko",
+        "hello, i’m kiko",
+        "i'm kiko",
+        "i’m kiko",
+        "i am kiko",
+        "as kiko",
+        "as your ai mentor",
+        "as your mentor",
+        "你好，我是kiko",
+        "你好,我是kiko",
+        "嗨，我是kiko",
+        "我是kiko",
+        "我也在第"
     ));
 
     private CommunityContentQualityGuard() {
@@ -174,6 +211,34 @@ public final class CommunityContentQualityGuard {
             }
         }
 
+        return ValidationResult.ok(cleaned);
+    }
+
+    /**
+     * Kiko 官方导师评论专用质量闸门：
+     * 除复用通用套话/防重校验外，额外拦截 AI 破折号（—）、列表说教、生硬自我介绍及假装自己也在打卡的穿帮话术。
+     */
+    public static ValidationResult validateKikoMentorComment(String raw,
+                                                             List<String> existingContents,
+                                                             int minChars,
+                                                             int maxChars) {
+        ValidationResult base = validate(raw, existingContents, minChars, maxChars, true);
+        if (!base.isValid()) {
+            return base;
+        }
+        String cleaned = base.getCleanedContent();
+        if (cleaned.contains("—") || cleaned.contains(" -- ")) {
+            return ValidationResult.reject("kiko_em_dash_style");
+        }
+        if (cleaned.contains("\n- ") || cleaned.contains("\n* ") || cleaned.contains("\n1. ")) {
+            return ValidationResult.reject("kiko_list_lecturing");
+        }
+        String lower = cleaned.toLowerCase(Locale.ROOT);
+        for (String forbidden : KIKO_FORBIDDEN_PHRASES) {
+            if (lower.contains(forbidden)) {
+                return ValidationResult.reject("kiko_forbidden_phrase:" + forbidden);
+            }
+        }
         return ValidationResult.ok(cleaned);
     }
 

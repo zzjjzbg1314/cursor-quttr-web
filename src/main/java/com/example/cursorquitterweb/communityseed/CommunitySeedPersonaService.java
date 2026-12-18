@@ -114,7 +114,7 @@ public class CommunitySeedPersonaService {
     private final Random random = new Random();
 
     /**
-     * 幂等初始化 D1 表与 40 位固定全球人设（仅在首次触发时执行，零侵入历史帖子）。
+     * 幂等初始化 D1 表、官方 Kiko 导师账号；仅在开启假人发帖时才初始化 40 位全球假人人设。
      */
     public void ensureReady() {
         if (initialized) {
@@ -125,9 +125,108 @@ public class CommunitySeedPersonaService {
                 return;
             }
             createTablesIfNotExist();
-            seedMissingPersonas();
+            ensureKikoMentorReady();
+            if (properties != null && properties.isSeedPostsEnabled()) {
+                seedMissingPersonas();
+            }
             initialized = true;
         }
+    }
+
+    /**
+     * 确保官方 Kiko 导师在 D1 users 表中有稳定且完整的资料行（不写 lastlogin_time，避免挤占排行榜）。
+     * 若配置更新了昵称或固定头像地址，启动初始化时自动同步刷新。
+     */
+    public void ensureKikoMentorReady() {
+        String kikoUserId = SeedPersonaCatalog.KIKO_MENTOR_USER_ID.toString();
+        String kikoNickname = resolveKikoNickname();
+        String kikoAvatarUrl = resolveKikoAvatarUrl();
+        OffsetDateTime nowUtc = OffsetDateTime.now(ZoneOffset.UTC);
+        String nowStr = EntityMapper.offsetDateTimeToString(nowUtc);
+
+        Map<String, Object> existingUser = d1Util.queryOne(
+            "SELECT id, nickname, avatar_url FROM users WHERE id = ? LIMIT 1",
+            kikoUserId
+        );
+        if (existingUser == null) {
+            OffsetDateTime regTime = nowUtc.minusDays(365);
+            String regStr = EntityMapper.offsetDateTimeToString(regTime);
+            d1Util.execute(
+                "INSERT OR IGNORE INTO users (" +
+                    "id, nickname, avatar_url, gender, countryCode, emojiCountry, language, " +
+                    "registration_time, challenge_reset_time, best_record, quit_reason, age, restart_count, created_at, updated_at" +
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                kikoUserId,
+                kikoNickname,
+                kikoAvatarUrl,
+                0,
+                "AI",
+                SeedPersonaCatalog.KIKO_DEFAULT_EMOJI_COUNTRY,
+                "en",
+                regStr,
+                regStr,
+                365,
+                "Kiko · Your 24/7 AI recovery mentor",
+                25,
+                0,
+                regStr,
+                nowStr
+            );
+            LogUtil.logInfo(logger, "已初始化官方 Kiko 戒色导师账号: userId={}, nickname={}, avatar={}",
+                kikoUserId, kikoNickname, kikoAvatarUrl);
+            return;
+        }
+
+        String currentNickname = EntityMapper.getString(existingUser, "nickname");
+        String currentAvatar = EntityMapper.getString(existingUser, "avatar_url");
+        if (!kikoNickname.equals(currentNickname) || !kikoAvatarUrl.equals(currentAvatar)) {
+            d1Util.execute(
+                "UPDATE users SET nickname = ?, avatar_url = ?, emojiCountry = ?, updated_at = ? WHERE id = ?",
+                kikoNickname, kikoAvatarUrl, SeedPersonaCatalog.KIKO_DEFAULT_EMOJI_COUNTRY, nowStr, kikoUserId
+            );
+            LogUtil.logInfo(logger, "已同步刷新官方 Kiko 戒色导师头像与昵称: nickname={}, avatar={}",
+                kikoNickname, kikoAvatarUrl);
+        }
+    }
+
+    /**
+     * 获取官方 Kiko 导师资料对象，供真实用户帖子暖评使用。
+     */
+    public PersonaState getKikoMentorProfile() {
+        ensureReady();
+        return new PersonaState(
+            SeedPersonaCatalog.KIKO_MENTOR_KEY,
+            SeedPersonaCatalog.KIKO_MENTOR_USER_ID,
+            resolveKikoNickname(),
+            resolveKikoAvatarUrl(),
+            "AI",
+            SeedPersonaCatalog.KIKO_DEFAULT_EMOJI_COUNTRY,
+            "en",
+            "KIKO_RECOVERY_MENTOR",
+            "warm, grounded, perceptive recovery companion who talks beside the user naturally without lecturing",
+            25,
+            0,
+            365,
+            365,
+            0,
+            null,
+            null,
+            null
+        );
+    }
+
+    private String resolveKikoNickname() {
+        if (properties != null && properties.getKikoNickname() != null && !properties.getKikoNickname().trim().isEmpty()) {
+            return properties.getKikoNickname().trim();
+        }
+        return SeedPersonaCatalog.KIKO_DEFAULT_NICKNAME;
+    }
+
+    private String resolveKikoAvatarUrl() {
+        if (properties != null && properties.getKikoAvatarUrl() != null && !properties.getKikoAvatarUrl().trim().isEmpty()) {
+            return properties.getKikoAvatarUrl().trim();
+        }
+        return SeedPersonaCatalog.KIKO_DEFAULT_AVATAR_URL;
     }
 
     private void createTablesIfNotExist() {
@@ -377,7 +476,8 @@ public class CommunitySeedPersonaService {
         if (userId == null) {
             return false;
         }
-        return SeedPersonaCatalog.getAllSeedUserIds().contains(userId);
+        return SeedPersonaCatalog.getAllSeedUserIds().contains(userId)
+            || SeedPersonaCatalog.isKikoMentorUserId(userId);
     }
 
     /**

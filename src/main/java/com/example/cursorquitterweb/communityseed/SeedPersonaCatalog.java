@@ -16,6 +16,16 @@ import java.util.UUID;
  */
 public final class SeedPersonaCatalog {
 
+    /**
+     * 官方 AI 戒色导师 Kiko 固定身份常量（全语言通用，不再冒充普通随机路人）。
+     */
+    public static final String KIKO_MENTOR_KEY = "official_kiko_mentor";
+    public static final UUID KIKO_MENTOR_USER_ID =
+        UUID.nameUUIDFromBytes("quitter-official-kiko-mentor-v1".getBytes(StandardCharsets.UTF_8));
+    public static final String KIKO_DEFAULT_NICKNAME = "Kiko";
+    public static final String KIKO_DEFAULT_AVATAR_URL = "https://nofaponline.us/user/kiko_mentor_avatar.png";
+    public static final String KIKO_DEFAULT_EMOJI_COUNTRY = "\u2728";
+
     public static final class PersonaDefinition {
         private final String personaKey;
         private final UUID userId;
@@ -244,6 +254,13 @@ public final class SeedPersonaCatalog {
 
     public static Set<UUID> getAllSeedUserIds() {
         return ALL_SEED_USER_IDS;
+    }
+
+    /**
+     * 判断给定用户 ID 是否为官方 Kiko 导师账号。
+     */
+    public static boolean isKikoMentorUserId(UUID userId) {
+        return userId != null && KIKO_MENTOR_USER_ID.equals(userId);
     }
 
     public static PersonaDefinition findByKey(String personaKey) {
