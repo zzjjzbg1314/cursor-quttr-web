@@ -227,6 +227,9 @@ public final class CommunityContentQualityGuard {
             return base;
         }
         String cleaned = base.getCleanedContent();
+        if (cleaned.indexOf('?') >= 0 || cleaned.indexOf('？') >= 0) {
+            return ValidationResult.reject("kiko_contains_question");
+        }
         if (cleaned.contains("—") || cleaned.contains(" -- ")) {
             return ValidationResult.reject("kiko_em_dash_style");
         }

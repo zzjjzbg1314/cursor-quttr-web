@@ -246,10 +246,18 @@ class CommunitySeedEngineTest {
             Collections.<String>emptyList(), 16, 360
         ).isValid());
 
-        // 拦截 AI 破折号（—）
+        // 拦截 AI 破折号（—）与反问句（? / ？）
         assertFalse(CommunityContentQualityGuard.validateKikoMentorComment(
             "That quiet shift is real — you are noticing your triggers much earlier now.",
             Collections.<String>emptyList(), 16, 360
+        ).isValid());
+        assertFalse(CommunityContentQualityGuard.validateKikoMentorComment(
+            "Day 1 after a slip still counts. What felt hardest right before it happened?",
+            Collections.<String>emptyList(), 16, 360
+        ).isValid());
+        assertFalse(CommunityContentQualityGuard.validateKikoMentorComment(
+            "梦里出现这些内容不算破，真正算数的是你醒来后的选择。现在心里好受一点了吗？",
+            Collections.<String>emptyList(), 6, 360
         ).isValid());
 
         // 拦截生硬自我介绍与假装自己也在打卡

@@ -70,13 +70,13 @@ public class CommunitySeedOrchestratorService {
     private static final DateTimeFormatter UTC_ISO_FORMATTER =
         DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneOffset.UTC);
 
-    // 官方 Kiko 戒色导师多样化互动视角：每条都能根据原帖是破戒/冲动/打卡/提问自然适配，彻底杜绝复读同一招
+    // 官方 Kiko 戒色导师多样化互动视角：聚焦解惑、暖心陪伴与踏实鼓励，全程不反问用户
     private static final List<String> KIKO_MENTOR_ANGLES = Collections.unmodifiableList(Arrays.asList(
-        "Warm validation & gentle reframe: acknowledge the exact feeling or moment they shared without judging, and offer ONE grounded perspective shift that eases pressure or guilt.",
-        "Notice their real progress: spotlight one concrete sign of self-awareness, honesty, or effort in what they wrote, and keep the encouragement calm and personal.",
-        "One tailored tiny next step: reflect their exact situation first, then suggest ONE small, low-pressure action suited ONLY to what they described (never generic phone-in-kitchen clichés).",
-        "Caring companion check-in: respond directly to their post with warmth, then ask ONE gentle, natural follow-up question that invites them to share how they are feeling right now.",
-        "Quiet steady presence: keep it extra brief and warm (1-2 short natural sentences) so they feel genuinely heard and supported right now without being overwhelmed with advice."
+        "Warm validation & gentle reframe: acknowledge the exact feeling or moment they shared without judging, and offer ONE grounded perspective shift that eases pressure or guilt (never ask a question).",
+        "Notice their real progress: spotlight one concrete sign of self-awareness, honesty, or effort in what they wrote, and keep the encouragement calm and personal (never ask a question).",
+        "One tailored tiny next step: reflect their exact situation first, then suggest ONE small, low-pressure action suited ONLY to what they described, never generic phone-in-kitchen clichés (never ask a question).",
+        "Direct reassurance & clarity: if they expressed a doubt, worry, or question, answer it clearly and reassuringly right away, then close with one warm supportive line (never ask a question back).",
+        "Quiet steady presence: keep it extra brief and warm (1-2 short natural sentences) so they feel genuinely heard, comforted, and encouraged right now without being overwhelmed (never ask a question)."
     ));
 
     private static final List<String> COMMENT_ANGLES = Collections.unmodifiableList(Arrays.asList(
