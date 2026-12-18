@@ -7,17 +7,15 @@ import java.net.InetAddress;
 import java.util.UUID;
 
 /**
- * 社区运营与 Kiko 导师暖评引擎配置项。
+ * 社区 Kiko 导师暖评引擎配置项。
  * 默认关闭（enabled=false），多节点部署时仅在主节点通过环境变量 APP_COMMUNITY_SEED_ENABLED=true 开启。
- * 假人发帖（seedPostsEnabled）默认关闭，仅保留 Kiko 官方导师对真实用户帖子的温暖互动。
+ * 假人发帖逻辑已永久移除，仅保留 Kiko 官方导师对真实用户帖子的温暖互动。
  */
 @Component
 @ConfigurationProperties(prefix = "app.community-seed")
 public class CommunitySeedProperties {
 
     private boolean enabled = false;
-    // 假人发帖及假人配套评论/回复/点赞开关（默认关闭，保持社区发帖 100% 真实用户）
-    private boolean seedPostsEnabled = false;
     private int minDailyPosts = 1;
     private int maxDailyPosts = 2;
     private boolean adaptiveBackfillEnabled = true;
@@ -55,9 +53,6 @@ public class CommunitySeedProperties {
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
-
-    public boolean isSeedPostsEnabled() { return seedPostsEnabled; }
-    public void setSeedPostsEnabled(boolean seedPostsEnabled) { this.seedPostsEnabled = seedPostsEnabled; }
 
     public int getMinDailyPosts() { return minDailyPosts; }
     public void setMinDailyPosts(int minDailyPosts) { this.minDailyPosts = Math.max(0, minDailyPosts); }

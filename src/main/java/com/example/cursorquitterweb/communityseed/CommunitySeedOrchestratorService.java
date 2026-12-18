@@ -167,75 +167,13 @@ public class CommunitySeedOrchestratorService {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Random random = new Random();
+    private volatile LocalDate lastCleanupDate;
 
     /**
-     * 每日假人发帖编排（默认已通过 seedPostsEnabled=false 关闭）：
-     * 仅在显式开启假人发帖时，才推进假人人设天数并排期 SEED_POST。
+     * 每日假人发帖编排已永久移除（保留方法签名直接返回 0，避免任何外部误触发假人发帖）。
      */
     public int planDailyPostsIfNeeded() {
-        if (!properties.isEnabled() || !properties.isSeedPostsEnabled()) {
-            return 0;
-        }
-        personaService.ensureReady();
-
-        Instant now = Instant.now();
-        LocalDate utcDate = now.atZone(ZoneOffset.UTC).toLocalDate();
-        personaService.tickDailyStreaksIfNeeded(utcDate);
-
-        String planDateStr = utcDate.toString();
-        String markerJobId = "daily-plan-" + planDateStr;
-        String nowUtcStr = formatUtc(now);
-
-        int claimed = d1Util.execute(
-            "INSERT OR IGNORE INTO community_drip_jobs (" +
-                "job_id, plan_date, job_type, status, scheduled_at, locked_by, locked_at, created_at, updated_at" +
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            markerJobId, planDateStr, JOB_DAILY_PLAN_MARKER, STATUS_DONE, nowUtcStr,
-            properties.getNodeId(), nowUtcStr, nowUtcStr, nowUtcStr
-        );
-        if (claimed <= 0) {
-            return 0;
-        }
-
-        // 顺手清理 30 天前已完结的滴灌历史记录（保留每日 marker 之外的历史明细，避免表无限增长）
-        cleanupOldCompletedJobs(utcDate.minusDays(30));
-
-        // 开启自适应补位时，每天预排候选槽位（默认 2 个错峰时段），真正到期执行时按滚动 24h 真人发帖数实时裁决发或跳过
-        int dailyTarget = properties.isAdaptiveBackfillEnabled()
-            ? computeAdaptiveCandidateSlots()
-            : pickDailyPostCount(utcDate.getDayOfWeek());
-        if (dailyTarget <= 0) {
-            LogUtil.logInfo(logger, "今日 ({}) 规划发帖数为 0，跳过编排", planDateStr);
-            return 0;
-        }
-
-        Set<String> chosenKeys = new HashSet<>();
-        List<Instant> scheduledTimes = new ArrayList<>();
-        int scheduledCount = 0;
-
-        for (int i = 0; i < dailyTarget; i++) {
-            boolean wantEnglish = random.nextDouble() < properties.getEnglishRatio();
-            CommunitySeedPersonaService.PersonaState author = personaService.pickPostAuthor(wantEnglish, chosenKeys, now);
-            if (author == null) {
-                break;
-            }
-            chosenKeys.add(author.getPersonaKey());
-
-            Instant postTime = pickRealisticPostTime(now, author.getTimezoneOffsetHours(), scheduledTimes);
-            scheduledTimes.add(postTime);
-
-            String jobId = "seed-post-" + planDateStr + "-" + UUID.randomUUID().toString().substring(0, 8);
-            Map<String, Object> payload = new HashMap<>();
-            payload.put("authorLanguage", author.getLanguageCode());
-            payload.put("slotIndex", i + 1);
-
-            insertPendingJob(jobId, planDateStr, JOB_SEED_POST, postTime, author.getPersonaKey(), null, null, payload, now);
-            scheduledCount++;
-        }
-
-        LogUtil.logInfo(logger, "已完成今日 ({}) 社区发帖编排：计划 {} 篇（节点 {}），时间分布: {}",
-            planDateStr, scheduledCount, properties.getNodeId(), scheduledTimes);
-        return scheduledCount;
+        return 0;
     }
 
     /**
@@ -291,6 +229,13 @@ public class CommunitySeedOrchestratorService {
         personaService.ensureReady();
 
         Instant now = Instant.now();
+        LocalDate todayUtc = now.atZone(ZoneOffset.UTC).toLocalDate();
+        // 每天最多清理一次 30 天前已完结的滴灌历史记录，避免表无限增长
+        if (!todayUtc.equals(lastCleanupDate)) {
+            lastCleanupDate = todayUtc;
+            cleanupOldCompletedJobs(todayUtc.minusDays(30));
+        }
+
         List<Map<String, Object>> recentPosts = d1Util.queryList(
             "SELECT post_id, user_id, user_nickname, content, original_language, created_at " +
                 "FROM posts WHERE is_deleted = ? ORDER BY created_at DESC LIMIT 40",
@@ -419,30 +364,12 @@ public class CommunitySeedOrchestratorService {
         String targetCommentIdStr = EntityMapper.getString(jobRow, "target_comment_id");
         Map<String, Object> payload = parsePayload(EntityMapper.getString(jobRow, "payload_json"));
 
-        if (JOB_SEED_POST.equals(jobType)) {
-            if (!properties.isSeedPostsEnabled()) {
-                markJobStatus(jobId, STATUS_SKIPPED, "seed_posts_disabled", now);
-                return;
-            }
-            executeSeedPostJob(jobId, personaKey, now);
-        } else if (JOB_SEED_COMMENT.equals(jobType)) {
-            if (!properties.isSeedPostsEnabled()) {
-                markJobStatus(jobId, STATUS_SKIPPED, "seed_posts_disabled", now);
-                return;
-            }
-            executeSeedCommentJob(jobId, personaKey, targetPostIdStr, payload, now);
-        } else if (JOB_SEED_REPLY.equals(jobType)) {
-            if (!properties.isSeedPostsEnabled()) {
-                markJobStatus(jobId, STATUS_SKIPPED, "seed_posts_disabled", now);
-                return;
-            }
-            executeSeedReplyJob(jobId, personaKey, targetPostIdStr, targetCommentIdStr, payload, now);
-        } else if (JOB_SEED_LIKE.equals(jobType)) {
-            if (!properties.isSeedPostsEnabled()) {
-                markJobStatus(jobId, STATUS_SKIPPED, "seed_posts_disabled", now);
-                return;
-            }
-            executeLikeJob(jobId, targetPostIdStr, payload, now);
+        // 假人发帖及配套假人互动已永久下线：队列中若有历史遗留任务，统一标记 SKIPPED
+        if (JOB_SEED_POST.equals(jobType)
+            || JOB_SEED_COMMENT.equals(jobType)
+            || JOB_SEED_REPLY.equals(jobType)
+            || JOB_SEED_LIKE.equals(jobType)) {
+            markJobStatus(jobId, STATUS_SKIPPED, "seed_posts_disabled", now);
         } else if (JOB_REAL_WARMUP_LIKE.equals(jobType)) {
             if (!properties.isWarmupRealPostLikesEnabled()) {
                 markJobStatus(jobId, STATUS_SKIPPED, "warmup_likes_disabled", now);

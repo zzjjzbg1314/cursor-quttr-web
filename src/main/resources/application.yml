@@ -52,20 +52,10 @@ app:
     sg-base-url: ${ROUTING_SG_BASE_URL:https://www.globalkejiapi.asia}
     us-base-url: ${ROUTING_US_BASE_URL:https://www.globalkejiapi.top}
     default-base-url: ${ROUTING_DEFAULT_BASE_URL:https://www.globalkejiapi.top}
-  # 社区运营与 Kiko 官方戒色导师暖评引擎（默认总开关关闭，仅在主节点开启 APP_COMMUNITY_SEED_ENABLED=true）
-  # 假人发帖（seed-posts-enabled）已默认关闭，仅保留 Kiko 导师对真实用户帖子的快速暖评互动
+  # 社区 Kiko 官方戒色导师暖评引擎（默认总开关关闭，仅在主节点开启 APP_COMMUNITY_SEED_ENABLED=true）
+  # 假人发帖已永久移除，仅保留 Kiko 导师对真实用户帖子的快速暖评互动
   community-seed:
     enabled: ${APP_COMMUNITY_SEED_ENABLED:false}
-    seed-posts-enabled: ${APP_COMMUNITY_SEED_POSTS_ENABLED:false}
-    min-daily-posts: ${APP_COMMUNITY_SEED_MIN_DAILY_POSTS:1}
-    max-daily-posts: ${APP_COMMUNITY_SEED_MAX_DAILY_POSTS:2}
-    # 按真实热度自适应补位（仅在显式开启 seed-posts-enabled 时生效）
-    adaptive-backfill-enabled: ${APP_COMMUNITY_SEED_ADAPTIVE_BACKFILL:true}
-    adaptive-window-hours: ${APP_COMMUNITY_SEED_ADAPTIVE_WINDOW_HOURS:24}
-    adaptive-zero-real-cap: ${APP_COMMUNITY_SEED_ADAPTIVE_ZERO_REAL_CAP:2}
-    adaptive-low-real-cap: ${APP_COMMUNITY_SEED_ADAPTIVE_LOW_REAL_CAP:1}
-    adaptive-mute-real-threshold: ${APP_COMMUNITY_SEED_ADAPTIVE_MUTE_REAL_THRESHOLD:3}
-    english-ratio: ${APP_COMMUNITY_SEED_ENGLISH_RATIO:0.60}
     warmup-real-posts-enabled: ${APP_COMMUNITY_SEED_WARMUP_REAL_POSTS:true}
     warmup-use-kiko-mentor: ${APP_COMMUNITY_SEED_WARMUP_USE_KIKO:true}
     warmup-real-post-likes-enabled: ${APP_COMMUNITY_SEED_WARMUP_REAL_POST_LIKES:false}
@@ -77,9 +67,6 @@ app:
     warmup-max-per-scan: ${APP_COMMUNITY_SEED_WARMUP_MAX_PER_SCAN:5}
     drip-batch-size: ${APP_COMMUNITY_SEED_DRIP_BATCH_SIZE:8}
     stale-lock-minutes: ${APP_COMMUNITY_SEED_STALE_LOCK_MIN:15}
-    persona-post-cooldown-hours: ${APP_COMMUNITY_SEED_POST_COOLDOWN_HOURS:96}
-    persona-comment-cooldown-hours: ${APP_COMMUNITY_SEED_COMMENT_COOLDOWN_HOURS:6}
-    plan-check-interval-ms: ${APP_COMMUNITY_SEED_PLAN_CHECK_INTERVAL_MS:1800000}
     drip-poll-interval-ms: ${APP_COMMUNITY_SEED_DRIP_POLL_INTERVAL_MS:60000}
     warmup-scan-interval-ms: ${APP_COMMUNITY_SEED_WARMUP_SCAN_INTERVAL_MS:120000}
 

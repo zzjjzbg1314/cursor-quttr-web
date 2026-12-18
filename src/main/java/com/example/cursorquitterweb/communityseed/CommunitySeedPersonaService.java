@@ -114,7 +114,7 @@ public class CommunitySeedPersonaService {
     private final Random random = new Random();
 
     /**
-     * 幂等初始化 D1 表、官方 Kiko 导师账号；仅在开启假人发帖时才初始化 40 位全球假人人设。
+     * 幂等初始化 D1 表与官方 Kiko 导师账号（假人发帖人设池已永久停用，不再批量写入 40 个假人账号）。
      */
     public void ensureReady() {
         if (initialized) {
@@ -126,9 +126,6 @@ public class CommunitySeedPersonaService {
             }
             createTablesIfNotExist();
             ensureKikoMentorReady();
-            if (properties != null && properties.isSeedPostsEnabled()) {
-                seedMissingPersonas();
-            }
             initialized = true;
         }
     }

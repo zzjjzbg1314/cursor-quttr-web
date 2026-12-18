@@ -179,31 +179,25 @@ class CommunitySeedEngineTest {
     }
 
     @Test
-    void planDailyPostsRespectsMultiNodeIdempotencyLock() {
+    void seedPostsArePermanentlyDisabledAndPendingFakeJobsAreSkippedCleanly() {
         properties.setEnabled(true);
-        properties.setSeedPostsEnabled(true);
-        // 模拟另一台节点已抢先写入当日 marker，本节点 INSERT OR IGNORE 返回 0
-        when(d1Util.execute(contains("INSERT OR IGNORE INTO community_drip_jobs"), any())).thenReturn(0);
-
-        int scheduled = orchestratorService.planDailyPostsIfNeeded();
-        assertEquals(0, scheduled);
-        verify(personaService, never()).pickPostAuthor(any(Boolean.class), any(), any());
-    }
-
-    @Test
-    void seedPostsAreDisabledByDefaultAndPendingFakeJobsAreSkippedCleanly() {
-        properties.setEnabled(true);
-        // 默认 seedPostsEnabled=false：不编排每日假人帖
-        assertFalse(properties.isSeedPostsEnabled());
+        // 假人发帖已永久移除：调用 planDailyPostsIfNeeded 直接返回 0，绝不写每日编排锁或发假帖
         assertEquals(0, orchestratorService.planDailyPostsIfNeeded());
         verify(d1Util, never()).execute(contains("INSERT OR IGNORE INTO community_drip_jobs"), any());
 
-        // 模拟 D1 中仍残留历史排期的假人发帖/假人评论/假人点赞/冷帖刷赞任务：执行时全部安全 SKIP
+        // 模拟 D1 中仍残留历史排期的假人发帖/假人评论/假人回复/假人点赞/冷帖刷赞任务：执行时全部无条件 SKIP
         Map<String, Object> fakePostJob = new HashMap<>();
         fakePostJob.put("job_id", "legacy-seed-post-1");
         fakePostJob.put("job_type", CommunitySeedOrchestratorService.JOB_SEED_POST);
         fakePostJob.put("persona_key", "us_dan99");
         fakePostJob.put("attempt_count", 0);
+
+        Map<String, Object> fakeCommentJob = new HashMap<>();
+        fakeCommentJob.put("job_id", "legacy-seed-comment-1");
+        fakeCommentJob.put("job_type", CommunitySeedOrchestratorService.JOB_SEED_COMMENT);
+        fakeCommentJob.put("persona_key", "us_marcus_k");
+        fakeCommentJob.put("target_post_id", UUID.randomUUID().toString());
+        fakeCommentJob.put("attempt_count", 0);
 
         Map<String, Object> fakeLikeJob = new HashMap<>();
         fakeLikeJob.put("job_id", "legacy-warmup-like-1");
@@ -212,12 +206,13 @@ class CommunitySeedEngineTest {
         fakeLikeJob.put("attempt_count", 0);
 
         when(d1Util.queryList(contains("FROM community_drip_jobs WHERE status = ?"), any()))
-            .thenReturn(Arrays.asList(fakePostJob, fakeLikeJob));
+            .thenReturn(Arrays.asList(fakePostJob, fakeCommentJob, fakeLikeJob));
         when(d1Util.execute(contains("UPDATE community_drip_jobs SET status = ?"), any())).thenReturn(1);
 
         int ran = orchestratorService.executeDueDripJobs();
-        assertEquals(2, ran);
+        assertEquals(3, ran);
         verify(deepSeekApiUtil, never()).generateRealisticSeedPost(any());
+        verify(deepSeekApiUtil, never()).generateRealisticSeedComment(any());
         verify(postService, never()).createPost(any(), any(), any(), any(), any(), any(), any());
         verify(postLikeService, never()).likePost(any());
         verify(d1Util, times(1)).execute(
@@ -226,6 +221,13 @@ class CommunitySeedEngineTest {
             eq("seed_posts_disabled"),
             anyString(),
             eq("legacy-seed-post-1")
+        );
+        verify(d1Util, times(1)).execute(
+            contains("UPDATE community_drip_jobs SET status = ?, last_error = ?"),
+            eq(CommunitySeedOrchestratorService.STATUS_SKIPPED),
+            eq("seed_posts_disabled"),
+            anyString(),
+            eq("legacy-seed-comment-1")
         );
         verify(d1Util, times(1)).execute(
             contains("UPDATE community_drip_jobs SET status = ?, last_error = ?"),
@@ -454,164 +456,6 @@ class CommunitySeedEngineTest {
     }
 
     @Test
-    void seedPostSkipsAutomaticallyWhenRealUsersPosted3InLast24Hours() {
-        properties.setEnabled(true);
-        properties.setSeedPostsEnabled(true);
-        properties.setAdaptiveBackfillEnabled(true);
-        SeedPersonaCatalog.PersonaDefinition def = SeedPersonaCatalog.findByKey("us_dan99");
-        CommunitySeedPersonaService.PersonaState author = new CommunitySeedPersonaService.PersonaState(
-            def.getPersonaKey(), def.getUserId(), def.getNickname(), "", def.getCountryCode(),
-            def.getEmojiCountry(), def.getLanguageCode(), def.getArchetype(), def.getToneNotes(),
-            def.getAge(), def.getTimezoneOffsetHours(), 5, 11, 2, null, null, null
-        );
-
-        Map<String, Object> jobRow = new HashMap<>();
-        jobRow.put("job_id", "seed-post-busy-day");
-        jobRow.put("job_type", CommunitySeedOrchestratorService.JOB_SEED_POST);
-        jobRow.put("persona_key", def.getPersonaKey());
-        jobRow.put("attempt_count", 0);
-
-        OffsetDateTime nowUtc = OffsetDateTime.now(ZoneOffset.UTC);
-        List<Map<String, Object>> recentRows = Arrays.asList(
-            buildPostActivityRow(UUID.randomUUID(), nowUtc.minusHours(1)),
-            buildPostActivityRow(UUID.randomUUID(), nowUtc.minusHours(5)),
-            buildPostActivityRow(UUID.randomUUID(), nowUtc.minusHours(12))
-        );
-
-        when(d1Util.queryList(contains("FROM community_drip_jobs WHERE status = ?"), any()))
-            .thenReturn(Collections.singletonList(jobRow));
-        when(d1Util.execute(contains("UPDATE community_drip_jobs SET status = ?"), any())).thenReturn(1);
-        when(personaService.findByKey(def.getPersonaKey())).thenReturn(author);
-        when(d1Util.queryList(contains("SELECT user_id, created_at FROM posts"), eq(false)))
-            .thenReturn(recentRows);
-        when(personaService.isSeedUserId(any(UUID.class))).thenReturn(false);
-
-        int ran = orchestratorService.executeDueDripJobs();
-        assertEquals(1, ran);
-        verify(deepSeekApiUtil, never()).generateRealisticSeedPost(any());
-        verify(postService, never()).createPost(any(), any(), any(), any(), any(), any(), any());
-        verify(d1Util, times(1)).execute(
-            contains("UPDATE community_drip_jobs SET status = ?, last_error = ?"),
-            eq(CommunitySeedOrchestratorService.STATUS_SKIPPED),
-            contains("adaptive_throttled:window=24h,real=3,seed=0,cap=0"),
-            anyString(),
-            eq("seed-post-busy-day")
-        );
-    }
-
-    @Test
-    void seedPostCapsAtOneWhenRealUsersPosted1AndIgnoresPostsOlderThan24Hours() {
-        properties.setEnabled(true);
-        properties.setSeedPostsEnabled(true);
-        properties.setAdaptiveBackfillEnabled(true);
-        SeedPersonaCatalog.PersonaDefinition def = SeedPersonaCatalog.findByKey("us_dan99");
-        UUID otherSeedUserId = SeedPersonaCatalog.findByKey("us_marcus_k").getUserId();
-        CommunitySeedPersonaService.PersonaState author = new CommunitySeedPersonaService.PersonaState(
-            def.getPersonaKey(), def.getUserId(), def.getNickname(), "", def.getCountryCode(),
-            def.getEmojiCountry(), def.getLanguageCode(), def.getArchetype(), def.getToneNotes(),
-            def.getAge(), def.getTimezoneOffsetHours(), 5, 11, 2, null, null, null
-        );
-
-        Map<String, Object> jobRow = new HashMap<>();
-        jobRow.put("job_id", "seed-post-second-slot");
-        jobRow.put("job_type", CommunitySeedOrchestratorService.JOB_SEED_POST);
-        jobRow.put("persona_key", def.getPersonaKey());
-        jobRow.put("attempt_count", 0);
-
-        OffsetDateTime nowUtc = OffsetDateTime.now(ZoneOffset.UTC);
-        // 24h 内：1 篇真人 + 1 篇种子；30h 前的 3 篇旧真人帖必须被忽略不计入
-        List<Map<String, Object>> recentRows = Arrays.asList(
-            buildPostActivityRow(UUID.randomUUID(), nowUtc.minusHours(2)),
-            buildPostActivityRow(otherSeedUserId, nowUtc.minusHours(6)),
-            buildPostActivityRow(UUID.randomUUID(), nowUtc.minusHours(30)),
-            buildPostActivityRow(UUID.randomUUID(), nowUtc.minusHours(35)),
-            buildPostActivityRow(UUID.randomUUID(), nowUtc.minusHours(40))
-        );
-
-        when(d1Util.queryList(contains("FROM community_drip_jobs WHERE status = ?"), any()))
-            .thenReturn(Collections.singletonList(jobRow));
-        when(d1Util.execute(contains("UPDATE community_drip_jobs SET status = ?"), any())).thenReturn(1);
-        when(personaService.findByKey(def.getPersonaKey())).thenReturn(author);
-        when(d1Util.queryList(contains("SELECT user_id, created_at FROM posts"), eq(false)))
-            .thenReturn(recentRows);
-        when(personaService.isSeedUserId(any(UUID.class))).thenAnswer(inv -> {
-            UUID uid = inv.getArgument(0);
-            return otherSeedUserId.equals(uid);
-        });
-
-        int ran = orchestratorService.executeDueDripJobs();
-        assertEquals(1, ran);
-        verify(deepSeekApiUtil, never()).generateRealisticSeedPost(any());
-        verify(postService, never()).createPost(any(), any(), any(), any(), any(), any(), any());
-        verify(d1Util, times(1)).execute(
-            contains("UPDATE community_drip_jobs SET status = ?, last_error = ?"),
-            eq(CommunitySeedOrchestratorService.STATUS_SKIPPED),
-            contains("adaptive_throttled:window=24h,real=1,seed=1,cap=1"),
-            anyString(),
-            eq("seed-post-second-slot")
-        );
-    }
-
-    private Map<String, Object> buildPostActivityRow(UUID userId, OffsetDateTime createdAt) {
-        Map<String, Object> row = new HashMap<>();
-        row.put("user_id", userId.toString());
-        row.put("created_at", createdAt.toString());
-        return row;
-    }
-
-    @Test
-    void seedPostMarksDoneImmediatelyAfterCreateEvenIfDownstreamSchedulingFails() {
-        properties.setEnabled(true);
-        properties.setSeedPostsEnabled(true);
-        UUID postId = UUID.randomUUID();
-        SeedPersonaCatalog.PersonaDefinition def = SeedPersonaCatalog.findByKey("us_dan99");
-        CommunitySeedPersonaService.PersonaState author = new CommunitySeedPersonaService.PersonaState(
-            def.getPersonaKey(), def.getUserId(), def.getNickname(), "", def.getCountryCode(),
-            def.getEmojiCountry(), def.getLanguageCode(), def.getArchetype(), def.getToneNotes(),
-            def.getAge(), def.getTimezoneOffsetHours(), 0, 11, 5, null, null, null
-        );
-
-        Map<String, Object> jobRow = new HashMap<>();
-        jobRow.put("job_id", "seed-post-test-1");
-        jobRow.put("job_type", CommunitySeedOrchestratorService.JOB_SEED_POST);
-        jobRow.put("persona_key", def.getPersonaKey());
-        jobRow.put("attempt_count", 0);
-
-        Post created = new Post();
-        created.setPostId(postId);
-        created.setUserId(author.getUserId());
-        created.setUserNickname(author.getNickname());
-        created.setContent("back to day 0 after 6 days. tired of resetting.");
-
-        when(d1Util.queryList(contains("FROM community_drip_jobs WHERE status = ?"), any()))
-            .thenReturn(Collections.singletonList(jobRow));
-        when(d1Util.queryList(contains("SELECT user_id, created_at FROM posts"), eq(false)))
-            .thenReturn(Collections.singletonList(buildPostActivityRow(UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC).minusHours(3))));
-        when(d1Util.queryList(contains("SELECT content FROM posts"), any())).thenReturn(Collections.<Map<String, Object>>emptyList());
-        when(d1Util.queryList(contains("SELECT user_stage, content"), any())).thenReturn(Collections.<Map<String, Object>>emptyList());
-        when(d1Util.execute(contains("UPDATE community_drip_jobs SET status = ?"), any())).thenReturn(1);
-        when(personaService.findByKey(def.getPersonaKey())).thenReturn(author);
-        when(personaService.isSeedUserId(any(UUID.class))).thenReturn(false);
-        when(deepSeekApiUtil.generateRealisticSeedPost(any()))
-            .thenReturn("back to day 0 after 6 days. honestly just tired of resetting.");
-        when(postService.createPost(eq(author.getUserId()), eq(author.getNickname()), eq("0"), anyString(), anyString(), eq("en"), eq(author.getEmojiCountry())))
-            .thenReturn(created);
-        // 模拟下游 markPosted 抛异常：绝不能把 SEED_POST 回滚成 PENDING 导致重复发帖
-        org.mockito.Mockito.doThrow(new RuntimeException("D1 transient blip"))
-            .when(personaService).markPosted(eq(def.getPersonaKey()), any());
-
-        int ran = orchestratorService.executeDueDripJobs();
-        assertEquals(1, ran);
-        verify(d1Util, times(1)).execute(
-            contains("UPDATE community_drip_jobs SET status = ?, last_error = ?"),
-            eq(CommunitySeedOrchestratorService.STATUS_DONE),
-            eq(null),
-            anyString(),
-            eq("seed-post-test-1")
-        );
-    }
-
-    @Test
     void realPostWarmupKeepsPersonaNativeLanguageWhenPostLangNotInPersonaPool() {
         properties.setEnabled(true);
         properties.setWarmupRealPostsEnabled(true);
@@ -663,11 +507,10 @@ class CommunitySeedEngineTest {
     }
 
     @Test
-    void personaServiceProvisionsKikoMentorWithoutSeedingFakePersonasWhenSeedPostsDisabled() {
+    void personaServiceProvisionsKikoMentorWithoutSeedingFakePersonas() {
         CommunitySeedPersonaService realPersonaService = new CommunitySeedPersonaService();
         CommunitySeedProperties props = new CommunitySeedProperties();
         props.setEnabled(true);
-        props.setSeedPostsEnabled(false);
         ReflectionTestUtils.setField(realPersonaService, "d1Util", d1Util);
         ReflectionTestUtils.setField(realPersonaService, "properties", props);
 
